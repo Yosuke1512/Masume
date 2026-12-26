@@ -17,14 +17,14 @@
       <span class="wordmark">Masume</span>
     </div>
     <span class="brand-sep"></span>
-    <input id="doc-title" class="doc-title" type="text" aria-label="シート名" spellcheck="false" autocomplete="off">
+    <input id="doc-title" class="doc-title" type="text" aria-label="ブック名" spellcheck="false" autocomplete="off">
     <span id="save-status" class="save-status" data-state="idle" title="編集内容はこのブラウザに自動で保存されます"><span id="save-text">自動保存</span></span>
     <div class="appbar-actions">
-      <button id="btn-new" class="btn" type="button" title="空のシートを作成">
+      <button id="btn-new" class="btn" type="button" title="空のブックを作成（今のシートはすべて置き換わります）">
         <svg viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15h6"/><path d="M12 18v-6"/></svg>
-        <span class="label">新しいシート</span>
+        <span class="label">新しいブック</span>
       </button>
-      <label id="btn-open" class="btn" for="csv-file" role="button" tabindex="0" title="CSV / TSV ファイルを読み込む">
+      <label id="btn-open" class="btn" for="csv-file" role="button" tabindex="0" title="CSV / TSV ファイルを新しいシートとして読み込む">
         <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg>
         <span class="label">CSVを開く</span>
       </label>
@@ -96,14 +96,19 @@
   </div>
 
   <footer class="statusbar">
-    <div class="status-left">
-      <span id="sample-chip" class="chip" hidden>サンプルの家計データを表示中</span>
-      <span id="hint" class="hint">ダブルクリックか Enter で編集 · = で始めると数式</span>
+    <div class="sheetbar">
+      <button id="btn-add-sheet" class="sheet-add" type="button" aria-label="シートを追加" title="シートを追加">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+      <div id="sheet-tabs" class="sheet-tabs" role="tablist" aria-label="シート"></div>
     </div>
-    <div id="stats" class="stats" hidden>
-      <span>合計<b id="st-sum"></b></span>
-      <span>平均<b id="st-avg"></b></span>
-      <span>個数<b id="st-count"></b></span>
+    <div class="status-right">
+      <span id="sample-chip" class="chip" hidden>サンプルの家計データを表示中</span>
+      <div id="stats" class="stats" hidden>
+        <span>合計<b id="st-sum"></b></span>
+        <span>平均<b id="st-avg"></b></span>
+        <span>個数<b id="st-count"></b></span>
+      </div>
     </div>
   </footer>
 </div>
@@ -119,6 +124,15 @@
   </div>
 </div>
 
+<div id="sheet-menu" class="popover menu" role="menu" aria-label="シートのメニュー" hidden>
+  <button type="button" role="menuitem" data-act="rename">名前を変更</button>
+  <button type="button" role="menuitem" data-act="duplicate">複製</button>
+  <button type="button" role="menuitem" data-act="left">左へ移動</button>
+  <button type="button" role="menuitem" data-act="right">右へ移動</button>
+  <hr>
+  <button type="button" role="menuitem" data-act="delete" class="danger">削除</button>
+</div>
+
 <div id="help" class="popover help" role="dialog" aria-label="使い方" hidden>
   <h2>操作</h2>
   <dl class="keys">
@@ -130,10 +144,14 @@
     <dt><kbd data-mod>Ctrl</kbd>+<kbd>D</kbd></dt><dd>いちばん上のセルを下へコピー</dd>
     <dt><kbd data-mod>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Y</kbd></dt><dd>元に戻す・やり直す</dd>
     <dt><kbd>Delete</kbd></dt><dd>選択範囲の値を消去（書式は残ります）</dd>
+    <dt><kbd>Alt</kbd>+<kbd>↓</kbd> / <kbd>↑</kbd></dt><dd>次・前のシートへ</dd>
   </dl>
+  <h2>シート</h2>
+  <p>下のタブでシートを切り替えます。<code>+</code> で追加、タブをダブルクリックで名前の変更、右クリック（または表示中のタブの ▾）で複製・移動・削除ができます。</p>
   <h2>数式</h2>
   <p><code>=</code> で始めると数式になります。入力中にセルをクリックまたはドラッグすると、その番地が数式に入ります。</p>
   <p>コピーして貼り付けると参照は自動でずれます。<code>$B$17</code> のように <code>$</code> を付けた部分は固定されます。</p>
+  <p>ほかのシートのセルは <code>=家計簿!E10</code> のように「シート名!番地」で参照します。空白や記号を含む名前は <code>='シート 2'!A1:B3</code> のように ' で囲みます。シート名を変えると、参照している数式も書き換わります。</p>
   <div id="fn-list" class="fn-list"></div>
 </div>
 

@@ -3,7 +3,8 @@
 
   /* ================= 基本設定とアドレス ================= */
   const COLS = 26, ROWS = 100, HEADER_W = 48, DEFAULT_W = 96, MIN_W = 40, MAX_W = 640;
-  const STORE_KEY = 'masume:v1';
+  const STORE_KEY = 'masume:v2', LEGACY_STORE_KEY = 'masume:v1';
+  const MAX_SHEET_NAME = 31;
   const FILLS = new Set(['gray', 'green', 'yellow', 'red', 'blue']);
   const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
@@ -27,6 +28,12 @@
     const body = raw.slice(1).replace(/[“”＂]/g, '"');
     return '=' + body.split(/("(?:[^"]|"")*")/).map((seg, i) => (i % 2 ? seg : toHalf(seg).replace(/、/g, ','))).join('');
   }
+
+  // シート名の比較は全角・半角と大文字・小文字を区別しない（数式は全角が半角に直されるため）
+  const normName = s => toHalf(String(s)).trim().toLowerCase();
+  // 引用符なしで書けるシート名に使えない文字。これを含む名前は 'シート 2'!A1 のように囲む
+  const SHEET_NAME_SPECIAL = /[\s!'"()+\-*/^&=<>,:%$#]/;
+  const formatSheetRef = name => (SHEET_NAME_SPECIAL.test(name) ? `'${name.replace(/'/g, "''")}'` : name);
 
   /* ================= 値と書式 ================= */
   class FErr { constructor(code) { this.code = code; } }
@@ -120,6 +127,12 @@
     while (i < src.length) {
       const rest = src.slice(i);
       if (/^\s/.test(rest)) { i++; continue; }
+      // シート名付きの参照: まとめ!B4、'シート 2'!A1
+      if ((m = /^(?:'((?:[^']|'')+)'|([^\s!'"()+\-*/^&=<>,:%$#]+))!(\$?[A-Za-z]{1,3}\$?\d+)(?![A-Za-z0-9_.(!])/.exec(rest))) {
+        toks.push({ t: 'ref', v: m[3].toUpperCase(), sheet: m[1] !== undefined ? m[1].replace(/''/g, "'") : m[2] });
+        i += m[0].length;
+        continue;
+      }
       if (rest[0] === '"') {
         let j = 1, s = '';
         for (;;) {
@@ -131,7 +144,7 @@
       }
       if (rest.startsWith('#REF!')) { toks.push({ t: 'err', v: E.REF }); i += 5; continue; }
       if ((m = /^(\d+\.?\d*|\.\d+)(e[-+]?\d+)?/i.exec(rest))) { toks.push({ t: 'num', v: parseFloat(m[0]) }); i += m[0].length; continue; }
-      if ((m = /^\$?[A-Za-z]{1,3}\$?\d+(?![A-Za-z0-9_.(])/.exec(rest))) { toks.push({ t: 'ref', v: m[0].toUpperCase() }); i += m[0].length; continue; }
+      if ((m = /^\$?[A-Za-z]{1,3}\$?\d+(?![A-Za-z0-9_.(!])/.exec(rest))) { toks.push({ t: 'ref', v: m[0].toUpperCase() }); i += m[0].length; continue; }
       if ((m = /^[A-Za-z_][A-Za-z0-9_.]*/.exec(rest))) { toks.push({ t: 'id', v: m[0].toUpperCase() }); i += m[0].length; continue; }
       if ((m = /^(<=|>=|<>|[-+*/^&=<>(),:%])/.exec(rest))) { toks.push({ t: 'op', v: m[0] }); i += m[0].length; continue; }
       throw mkErr(E.PARSE);
@@ -170,9 +183,11 @@
           p++;
           const t2 = toks[p++];
           if (!t2 || t2.t !== 'ref') throw mkErr(E.PARSE);
-          return { k: 'range', a: t.v, b: t2.v };
+          // まとめ!A1:B3 の右側はシート名を省略する。付ける場合は左と同じシートに限る
+          if (t2.sheet !== undefined && (t.sheet === undefined || normName(t2.sheet) !== normName(t.sheet))) throw mkErr(E.PARSE);
+          return { k: 'range', a: t.v, b: t2.v, sheet: t.sheet };
         }
-        return { k: 'ref', v: t.v };
+        return { k: 'ref', v: t.v, sheet: t.sheet };
       }
       if (t.t === 'id') {
         if (isOp('(')) {
@@ -209,14 +224,21 @@
     return a;
   }
 
-  function cellValue(k) {
-    if (memo.has(k)) return memo.get(k);
-    const cell = state.cells[k];
+  // いま計算している数式が属するシート。シート名のない参照はこのシートを指す
+  let evalSheet = null;
+  const cellValue = k => cellValueIn(activeSheet(), k);
+
+  function cellValueIn(sheet, k) {
+    const mk = sheet.id + '!' + k;
+    if (memo.has(mk)) return memo.get(mk);
+    const cell = sheet.cells[k];
     let val;
     if (!cell || cell.v === '') val = null;
     else if (isFormula(cell.v)) {
-      if (visiting.has(k)) return mkErr(E.CIRC);
-      visiting.add(k);
+      if (visiting.has(mk)) return mkErr(E.CIRC);
+      visiting.add(mk);
+      const outer = evalSheet;
+      evalSheet = sheet;
       try {
         val = evalNode(getAst(cell.v));
         if (isRange(val)) val = val.vals.length === 1 ? val.vals[0] : mkErr(E.VAL);
@@ -225,24 +247,27 @@
       } catch (e) {
         val = e instanceof FErr ? e : mkErr(E.PARSE);
       } finally {
-        visiting.delete(k);
+        visiting.delete(mk);
+        evalSheet = outer;
       }
     } else val = literal(cell.v);
-    memo.set(k, val);
+    memo.set(mk, val);
     return val;
   }
 
-  function refVal(ref) {
-    const p = parseKey(ref);
-    if (!p || !inBounds(p.r, p.c)) return mkErr(E.REF);
-    return cellValue(key(p.r, p.c));
+  // 存在しないシート名を指す参照は #REF! になる（シートを削除したときなど）
+  const sheetFor = name => (name === undefined ? evalSheet || activeSheet() : findSheet(name));
+  function refVal(ref, sheetName) {
+    const sheet = sheetFor(sheetName), p = parseKey(ref);
+    if (!sheet || !p || !inBounds(p.r, p.c)) return mkErr(E.REF);
+    return cellValueIn(sheet, key(p.r, p.c));
   }
-  function rangeVal(a, b) {
-    const p = parseKey(a), q = parseKey(b);
-    if (!p || !q || !inBounds(p.r, p.c) || !inBounds(q.r, q.c)) return mkErr(E.REF);
+  function rangeVal(a, b, sheetName) {
+    const sheet = sheetFor(sheetName), p = parseKey(a), q = parseKey(b);
+    if (!sheet || !p || !q || !inBounds(p.r, p.c) || !inBounds(q.r, q.c)) return mkErr(E.REF);
     const r0 = Math.min(p.r, q.r), r1 = Math.max(p.r, q.r), c0 = Math.min(p.c, q.c), c1 = Math.max(p.c, q.c);
     const vals = [];
-    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) vals.push(cellValue(key(r, c)));
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) vals.push(cellValueIn(sheet, key(r, c)));
     return { range: true, vals, h: r1 - r0 + 1, w: c1 - c0 + 1 };
   }
 
@@ -250,8 +275,8 @@
     switch (n.k) {
       case 'num': case 'str': case 'bool': return n.v;
       case 'err': return mkErr(n.v);
-      case 'ref': return refVal(n.v);
-      case 'range': return rangeVal(n.a, n.b);
+      case 'ref': return refVal(n.v, n.sheet);
+      case 'range': return rangeVal(n.a, n.b, n.sheet);
       case 'neg': { const x = toNum(scalar(n.e)); return isErr(x) ? x : -x; }
       case 'pct': { const x = toNum(scalar(n.e)); return isErr(x) ? x : x / 100; }
       case 'bin': return binop(n.op, scalar(n.l), scalar(n.r));
@@ -456,10 +481,11 @@
   // コピー＆ペースト用：相対参照をずらす（$ の付いた部分は固定）
   function shiftFormula(raw, dr, dc) {
     if (!isFormula(raw) || (dr === 0 && dc === 0)) return raw;
-    return raw.replace(/("(?:[^"]|"")*")|(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_.(])/g, (m, str, d1, col, d2, row, offset, whole) => {
-      if (str) return str;
+    // 文字列と '引用符付きのシート名' はそのまま残す。番地は演算子・括弧・! などの直後にあるものだけを対象にする
+    return raw.replace(/("(?:[^"]|"")*")|('(?:[^']|'')*')|(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?=$|[\s+\-*/^&=<>,:%)])/g, (m, str, quoted, d1, col, d2, row, offset, whole) => {
+      if (str || quoted) return m;
       const prev = whole[offset - 1];
-      if (prev && /[A-Za-z0-9_.]/.test(prev)) return m;
+      if (prev && !/[\s+\-*/^&=<>,:%(!]/.test(prev)) return m;
       let c = colIndex(col.toUpperCase()), r = +row - 1;
       if (!d1) c += dc;
       if (!d2) r += dr;
@@ -468,9 +494,45 @@
     });
   }
 
+  // シート名を変えたとき、そのシートを指す数式の参照を新しい名前に書き換える
+  function renameSheetRefs(raw, oldName, newName) {
+    if (!isFormula(raw)) return raw;
+    const target = normName(oldName), repl = formatSheetRef(newName) + '!';
+    return raw.replace(/("(?:[^"]|"")*")|'((?:[^']|'')+)'!|([^\s!'"()+\-*/^&=<>,:%$#]+)!/g, (m, str, quoted, plain) => {
+      if (str) return m;
+      const name = quoted !== undefined ? quoted.replace(/''/g, "'") : plain;
+      return normName(name) === target ? repl : m;
+    });
+  }
+
   /* ================= 状態 ================= */
-  const state = { title: '', cells: {}, colW: Array(COLS).fill(DEFAULT_W), sample: false };
-  let sel = { ar: 3, ac: 4, fr: 3, fc: 4 };
+  // ブック = 複数のシート。各シートは { id, name, cells, colW } を持ち、表示中のシートの選択とスクロール位置も覚えておく
+  const state = { title: '', sheets: [], active: 0, sample: false };
+  const activeSheet = () => state.sheets[state.active];
+  // 既存の処理は state.cells / state.colW で表示中のシートを扱う
+  Object.defineProperty(state, 'cells', { get: () => activeSheet().cells });
+  Object.defineProperty(state, 'colW', { get: () => activeSheet().colW });
+  const findSheet = name => { const n = normName(name); return state.sheets.find(s => normName(s.name) === n); };
+  const newSheetId = () => 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const makeSheet = (name, cells = {}, colW = Array(COLS).fill(DEFAULT_W)) => ({ id: newSheetId(), name, cells, colW });
+  function uniqueSheetName(base) {
+    const taken = name => state.sheets.some(s => normName(s.name) === normName(name));
+    if (base && !taken(base)) return base;
+    const stem = (base || 'シート').slice(0, MAX_SHEET_NAME - 4);
+    for (let n = base ? 2 : 1; ; n++) {
+      const name = base ? `${stem} (${n})` : `${stem}${n}`;
+      if (!taken(name)) return name;
+    }
+  }
+  function sheetNameError(name, except) {
+    if (!name) return 'シート名を入力してください';
+    if (name.length > MAX_SHEET_NAME) return `シート名は ${MAX_SHEET_NAME} 文字以内にしてください`;
+    if (/['!\[\]*?/\\:]/.test(name)) return 'シート名に次の記号は使えません: \' ! [ ] * ? / \\ :';
+    if (state.sheets.some(s => s !== except && normName(s.name) === normName(name))) return `「${name}」という名前のシートはすでにあります`;
+    return '';
+  }
+
+  let sel = { ar: 0, ac: 0, fr: 0, fc: 0 };
   let editing = false, editMode = 'enter', editR = 0, editC = 0, editBaseW = 0;
   let fxActive = false, fxOriginal = '';
   let clip = null, pointRef = null, drag = null, lastPointerTouch = false;
@@ -522,7 +584,33 @@
     put('B17', 0.35, { nf: 'percent', dec: 0 });
     const colW = Array(COLS).fill(DEFAULT_W);
     colW[0] = 132; colW[4] = 112; colW[6] = 84;
-    return { title: '家計簿 2026 Q1', cells, colW, sample: true };
+    const ledger = makeSheet('家計簿', cells, colW);
+    ledger.sel = { ar: 3, ac: 4, fr: 3, fc: 4 };
+
+    // 2枚目は 家計簿!E12 のように、1枚目を参照する数式でまとめる
+    const sum = {};
+    const put2 = (k, v, s) => { sum[k] = s ? { v: String(v), s: { ...s } } : { v: String(v) }; };
+    put2('A1', '第1四半期のまとめ', { b: true });
+    put2('A2', '※「家計簿」シートの数字から計算しています', { i: true });
+    put2('A3', '項目', head);
+    put2('B3', '値', { ...head, al: 'right' });
+    put2('A4', '収入の合計');
+    put2('B4', '=家計簿!E12', yen);
+    put2('A5', '支出の合計');
+    put2('B5', '=家計簿!E10', yen);
+    put2('A6', '収支', { b: true });
+    put2('B6', '=B4-B5', { b: true, nf: 'currency' });
+    put2('A7', '貯蓄率');
+    put2('B7', '=B6/B4', { nf: 'percent', dec: 1 });
+    put2('A8', 'いちばん大きい支出');
+    put2('B8', '=MAX(家計簿!E4:E9)', yen);
+    put2('A9', '目標を達成した月');
+    put2('B9', '=COUNTIF(家計簿!B15:D15,"達成")&"か月"', { al: 'right' });
+    const sumW = Array(COLS).fill(DEFAULT_W);
+    sumW[0] = 160; sumW[1] = 120;
+    const summary = makeSheet('まとめ', sum, sumW);
+
+    return { title: '家計簿 2026 Q1', sheets: [ledger, summary], active: 0, sample: true };
   }
 
   /* ================= DOM ================= */
@@ -626,8 +714,9 @@
     fmtSelect.value = s.nf || 'general';
     fillBar.style.background = FILLS.has(s.fill) ? `var(--fill-${s.fill})` : 'transparent';
 
-    selCopyEl.hidden = !clip;
-    if (clip) placeBox(selCopyEl, clip.r0, clip.c0, Math.min(ROWS - 1, clip.r0 + clip.h - 1), Math.min(COLS - 1, clip.c0 + clip.w - 1));
+    const showClip = !!clip && clip.sheet === activeSheet();
+    selCopyEl.hidden = !showClip;
+    if (showClip) placeBox(selCopyEl, clip.r0, clip.c0, Math.min(ROWS - 1, clip.r0 + clip.h - 1), Math.min(COLS - 1, clip.c0 + clip.w - 1));
     placeEditor();
     editor.setAttribute('aria-label', `セル ${key(sel.ar, sel.ac)}`);
     renderStats();
@@ -697,14 +786,17 @@
     return { v, s };
   }
 
+  // changes: [{ k, after, sheet? }]。sheet を省くと表示中のシートが対象
+  // meta.title / meta.sheets（シートの並び・名前・表示中のシートの前後）も1つの履歴としてまとめて記録する
   function applyChanges(changes, meta) {
     const recs = [];
-    for (const { k, after } of changes) {
-      const before = state.cells[k];
+    for (const { k, after, sheet: target } of changes) {
+      const sheet = target || activeSheet();
+      const before = sheet.cells[k];
       const next = normalizeCell(after);
       if (JSON.stringify(before) === JSON.stringify(next)) continue;
-      recs.push({ k, before: clone(before), after: clone(next) });
-      if (next) state.cells[k] = next; else delete state.cells[k];
+      recs.push({ sheet, k, before: clone(before), after: clone(next) });
+      if (next) sheet.cells[k] = next; else delete sheet.cells[k];
     }
     if (meta && meta.title) setTitle(meta.title.after);
     if (!recs.length && !meta) { renderSelection(); return false; }
@@ -716,8 +808,10 @@
   }
   function afterChange() {
     state.sample = false;
+    syncColumns();
     renderCells();
     renderSelection();
+    renderTabs();
     renderChrome();
     scheduleSave();
   }
@@ -730,30 +824,60 @@
     }
     sel = { ar: r0, ac: c0, fr: r1, fc: c1 };
   }
+
+  /* ---------- シートごとの表示状態 ---------- */
+  const sheetsSnapshot = () => ({ list: state.sheets.map(s => ({ s, name: s.name })), active: state.active });
+  function restoreSheets(snap) {
+    state.sheets = snap.list.map(({ s, name }) => { s.name = name; return s; });
+    state.active = clamp(snap.active, 0, state.sheets.length - 1);
+  }
+  // シートを切り替える前に、そのシートの選択範囲とスクロール位置を覚えておく
+  function stashView(sheet) {
+    sheet.sel = { ...sel };
+    sheet.scroll = [gridWrap.scrollLeft, gridWrap.scrollTop];
+  }
+  function restoreView() {
+    const sheet = activeSheet();
+    sel = sheet.sel ? { ...sheet.sel } : { ar: 0, ac: 0, fr: 0, fc: 0 };
+    const [x, y] = sheet.scroll || [0, 0];
+    gridWrap.scrollTo(x, y);
+  }
+  function syncColumns() {
+    colEls.forEach((col, c) => { col.style.width = state.colW[c] + 'px'; });
+    setTableWidth();
+  }
+
+  function moveInHistory(entry, dir) {
+    const prev = activeSheet();
+    const recs = dir < 0 ? [...entry.recs].reverse() : entry.recs;
+    for (const rec of recs) {
+      const value = dir < 0 ? rec.before : rec.after;
+      if (value) rec.sheet.cells[rec.k] = clone(value); else delete rec.sheet.cells[rec.k];
+    }
+    const meta = entry.meta || {};
+    if (meta.title) setTitle(dir < 0 ? meta.title.before : meta.title.after);
+    if (meta.sheets) restoreSheets(dir < 0 ? meta.sheets.before : meta.sheets.after);
+    else if (entry.recs.length) {
+      // 別のシートのセルを戻すときは、そのシートを表示して変化が見えるようにする
+      const i = state.sheets.indexOf(entry.recs[0].sheet);
+      if (i >= 0) state.active = i;
+    }
+    if (activeSheet() !== prev) { stashView(prev); restoreView(); }
+    if (!meta.sheets) selectRecs(entry.recs.filter(r => r.sheet === activeSheet()));
+    afterChange();
+    ensureVisible(sel.ar, sel.ac);
+  }
   function undo() {
     const entry = undoStack.pop();
     if (!entry) return;
-    for (let i = entry.recs.length - 1; i >= 0; i--) {
-      const { k, before } = entry.recs[i];
-      if (before) state.cells[k] = clone(before); else delete state.cells[k];
-    }
-    if (entry.meta && entry.meta.title) setTitle(entry.meta.title.before);
     redoStack.push(entry);
-    selectRecs(entry.recs);
-    afterChange();
-    ensureVisible(sel.ar, sel.ac);
+    moveInHistory(entry, -1);
   }
   function redo() {
     const entry = redoStack.pop();
     if (!entry) return;
-    for (const { k, after } of entry.recs) {
-      if (after) state.cells[k] = clone(after); else delete state.cells[k];
-    }
-    if (entry.meta && entry.meta.title) setTitle(entry.meta.title.after);
     undoStack.push(entry);
-    selectRecs(entry.recs);
-    afterChange();
-    ensureVisible(sel.ar, sel.ac);
+    moveInHistory(entry, 1);
   }
   function setTitle(t) { state.title = t; titleInput.value = t; }
 
@@ -815,7 +939,7 @@
       lines.push(line.join('\t'));
     }
     const text = lines.join('\n');
-    clip = { r0, c0, h: r1 - r0 + 1, w: c1 - c0 + 1, cells, text, cut };
+    clip = { sheet: activeSheet(), r0, c0, h: r1 - r0 + 1, w: c1 - c0 + 1, cells, text, cut };
     return text;
   }
   function pasteText(raw) {
@@ -827,7 +951,7 @@
       const single = clip.h === 1 && clip.w === 1;
       h = single ? r1 - r0 + 1 : clip.h;
       w = single ? c1 - c0 + 1 : clip.w;
-      if (clip.cut) for (let i = 0; i < clip.h; i++) for (let j = 0; j < clip.w; j++) changes.push({ k: key(clip.r0 + i, clip.c0 + j), after: undefined });
+      if (clip.cut) for (let i = 0; i < clip.h; i++) for (let j = 0; j < clip.w; j++) changes.push({ sheet: clip.sheet, k: key(clip.r0 + i, clip.c0 + j), after: undefined });
       for (let i = 0; i < h; i++) for (let j = 0; j < w; j++) {
         const r = r0 + i, c = c0 + j;
         if (!inBounds(r, c)) continue;
@@ -1047,9 +1171,15 @@
       }
       return;
     }
+    if (e.altKey && !mod && (k === 'ArrowDown' || k === 'ArrowUp')) {
+      e.preventDefault();
+      switchSheet(state.active + (k === 'ArrowDown' ? 1 : -1));
+      return;
+    }
     if (mod) {
       const lk = k.toLowerCase();
-      if (lk === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
+      if (k === 'PageDown' || k === 'PageUp') { e.preventDefault(); switchSheet(state.active + (k === 'PageDown' ? 1 : -1)); }
+      else if (lk === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
       else if (lk === 'y' || (lk === 'z' && e.shiftKey)) { e.preventDefault(); redo(); }
       else if (lk === 'b') { e.preventDefault(); toggleStyle('b'); }
       else if (lk === 'i') { e.preventDefault(); toggleStyle('i'); }
@@ -1199,7 +1329,7 @@
 
   titleInput.addEventListener('input', () => { state.title = titleInput.value; scheduleSave(); });
   titleInput.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); focusGrid(); } });
-  titleInput.addEventListener('blur', () => { if (!titleInput.value.trim()) { setTitle('無題のシート'); scheduleSave(); } });
+  titleInput.addEventListener('blur', () => { if (!titleInput.value.trim()) { setTitle('無題のブック'); scheduleSave(); } });
 
   /* ================= ツールバー ================= */
   $('#toolbar').addEventListener('mousedown', e => { if (e.target.closest('button')) e.preventDefault(); });
@@ -1227,7 +1357,9 @@
     const r = anchor.getBoundingClientRect();
     const left = clamp(r.left, 16, window.innerWidth - pop.offsetWidth - 16);
     pop.style.left = left + 'px';
-    pop.style.top = r.bottom + 6 + 'px';
+    // 画面の下端に近いボタン（シートのタブなど）では上に開く
+    const h = pop.offsetHeight, below = r.bottom + 6, above = r.top - 6 - h;
+    pop.style.top = (below + h > window.innerHeight - 8 && above > 8 ? above : below) + 'px';
     openPop = { pop, anchor };
   }
   function closePopovers() {
@@ -1269,16 +1401,224 @@
   function hideToast() { toastEl.hidden = true; }
   toastBtn.addEventListener('mousedown', e => e.preventDefault());
 
-  /* ================= シート操作・CSV ================= */
-  $('#btn-new').addEventListener('click', () => {
+  /* ================= シート ================= */
+  const tabsEl = $('#sheet-tabs'), sheetMenu = $('#sheet-menu');
+
+  const tabEls = () => [...tabsEl.querySelectorAll('.sheet-tab')];
+  // タブのボタンは作り直さずに使い回す（作り直すとダブルクリックが届かなくなる）
+  function renderTabs() {
+    const existing = tabEls();
+    existing.slice(state.sheets.length).forEach(t => t.remove());
+    for (let i = existing.length; i < state.sheets.length; i++) {
+      const tab = document.createElement('button');
+      tab.type = 'button';
+      tab.className = 'sheet-tab';
+      tab.setAttribute('role', 'tab');
+      const label = document.createElement('span');
+      label.className = 'sheet-name';
+      const caret = document.createElement('span');
+      caret.className = 'sheet-caret';
+      caret.dataset.menu = '';
+      caret.title = 'シートのメニュー';
+      tab.append(label, caret);
+      tabsEl.append(tab);
+    }
+    const tabs = tabEls();
+    state.sheets.forEach((s, i) => {
+      const tab = tabs[i], active = i === state.active;
+      tab.dataset.index = String(i);
+      tab.setAttribute('aria-selected', String(active));
+      tab.tabIndex = active ? 0 : -1;
+      tab.title = active ? 'ダブルクリックで名前を変更 · 右クリックでメニュー' : `「${s.name}」を表示`;
+      tab.firstElementChild.textContent = s.name;
+    });
+    const cur = tabs[state.active];
+    if (cur) {
+      const l = cur.offsetLeft, r = l + cur.offsetWidth;
+      if (l < tabsEl.scrollLeft) tabsEl.scrollLeft = l - 8;
+      else if (r > tabsEl.scrollLeft + tabsEl.clientWidth) tabsEl.scrollLeft = r - tabsEl.clientWidth + 8;
+    }
+  }
+
+  function switchSheet(i) {
+    if (i === state.active || i < 0 || i >= state.sheets.length) return;
     commitAll();
-    const changes = Object.keys(state.cells).map(k => ({ k, after: undefined }));
-    applyChanges(changes, { title: { before: state.title, after: '無題のシート' } });
-    clip = null;
-    setCursor(0, 0);
-    gridWrap.scrollTo(0, 0);
+    closePopovers();
+    stashView(activeSheet());
+    state.active = i;
+    restoreView();
+    syncColumns();
+    renderCells();
+    renderSelection();
+    renderTabs();
+    scheduleSave();
+  }
+
+  // シートの追加・削除・並べ替え・名前の変更を、元に戻せる1つの操作として行う
+  function changeSheets(mutate, { changes = [], title } = {}) {
+    commitAll();
+    closePopovers();
+    const prev = activeSheet(), before = sheetsSnapshot();
+    mutate();
+    const after = sheetsSnapshot();
+    if (activeSheet() !== prev) { stashView(prev); restoreView(); }
+    const meta = { sheets: { before, after } };
+    if (title !== undefined && title !== state.title) meta.title = { before: state.title, after: title };
+    applyChanges(changes, meta);
+  }
+  function addSheet() {
+    changeSheets(() => {
+      state.sheets.splice(state.active + 1, 0, makeSheet(uniqueSheetName()));
+      state.active += 1;
+    });
+  }
+  function duplicateSheet(i) {
+    const src = state.sheets[i];
+    changeSheets(() => {
+      const copy = makeSheet(uniqueSheetName(src.name), clone(src.cells), src.colW.slice());
+      copy.sel = { ...sel };
+      state.sheets.splice(i + 1, 0, copy);
+      state.active = i + 1;
+    });
+  }
+  function deleteSheet(i) {
+    if (state.sheets.length <= 1) { toast('シートが1枚だけのときは削除できません'); return; }
+    const name = state.sheets[i].name;
+    changeSheets(() => {
+      state.sheets.splice(i, 1);
+      state.active = Math.min(i, state.sheets.length - 1);
+    });
+    toast(`「${name}」を削除しました`, { label: '元に戻す', run: undo });
+  }
+  function moveSheet(i, dir) {
+    const j = i + dir;
+    if (j < 0 || j >= state.sheets.length) return;
+    changeSheets(() => {
+      const [s] = state.sheets.splice(i, 1);
+      state.sheets.splice(j, 0, s);
+      state.active = j;
+    });
+  }
+  // 成功したら ''、できなかったら理由を返す。名前を変えたシートを参照している数式も書き換える
+  function renameSheet(i, raw) {
+    const sheet = state.sheets[i], name = String(raw).trim();
+    if (name === sheet.name) return '';
+    const err = sheetNameError(name, sheet);
+    if (err) return err;
+    const old = sheet.name, changes = [];
+    for (const s of state.sheets) {
+      for (const [k, cell] of Object.entries(s.cells)) {
+        const v = renameSheetRefs(cell.v, old, name);
+        if (v !== cell.v) changes.push({ sheet: s, k, after: { ...cell, v } });
+      }
+    }
+    changeSheets(() => { sheet.name = name; }, { changes });
+    return '';
+  }
+
+  function startRename(i) {
+    switchSheet(i);
+    const tab = tabEls()[state.active];
+    if (!tab) return;
+    const input = document.createElement('input');
+    input.className = 'sheet-rename';
+    input.value = activeSheet().name;
+    input.maxLength = MAX_SHEET_NAME;
+    input.spellcheck = false;
+    input.setAttribute('aria-label', 'シート名');
+    input.style.width = Math.max(80, tab.offsetWidth + 16) + 'px';
+    tab.hidden = true;
+    tab.after(input);
+    input.focus();
+    input.select();
+    let done = false;
+    const finish = (save, fromBlur) => {
+      if (done) return;
+      const name = input.value.trim(), err = save ? sheetNameError(name, activeSheet()) : '';
+      // 名前に問題があれば、Enter のときは入力を続けてもらい、フォーカスが外れたときは元の名前に戻す
+      if (err && name !== activeSheet().name) {
+        toast(err);
+        if (!fromBlur) { input.select(); return; }
+      }
+      done = true;
+      input.remove();
+      tab.hidden = false;
+      if (save && !err) renameSheet(state.active, name);
+      renderTabs();
+      if (!fromBlur) focusGrid();
+    };
+    input.addEventListener('keydown', e => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Enter') { e.preventDefault(); finish(true, false); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false, false); }
+    });
+    input.addEventListener('blur', () => finish(true, true));
+  }
+
+  function openSheetMenu(anchor) {
+    const i = state.active;
+    sheetMenu.querySelector('[data-act="left"]').disabled = i === 0;
+    sheetMenu.querySelector('[data-act="right"]').disabled = i === state.sheets.length - 1;
+    sheetMenu.querySelector('[data-act="delete"]').disabled = state.sheets.length <= 1;
+    openPopover(sheetMenu, anchor);
+  }
+  sheetMenu.addEventListener('mousedown', e => e.preventDefault());
+  sheetMenu.addEventListener('click', e => {
+    const b = e.target.closest('[data-act]');
+    if (!b || b.disabled) return;
+    const i = state.active;
+    closePopovers();
+    if (b.dataset.act === 'rename') { startRename(i); return; }
+    if (b.dataset.act === 'duplicate') duplicateSheet(i);
+    else if (b.dataset.act === 'left') moveSheet(i, -1);
+    else if (b.dataset.act === 'right') moveSheet(i, 1);
+    else if (b.dataset.act === 'delete') deleteSheet(i);
     focusGrid();
-    toast('新しいシートを作成しました', { label: '元に戻す', run: undo });
+  });
+
+  tabsEl.addEventListener('mousedown', e => { if (e.target.closest('.sheet-tab')) e.preventDefault(); });
+  tabsEl.addEventListener('click', e => {
+    const tab = e.target.closest('.sheet-tab');
+    if (!tab) return;
+    if (e.target.closest('[data-menu]') && tab.getAttribute('aria-selected') === 'true') { openSheetMenu(tab); return; }
+    switchSheet(+tab.dataset.index);
+    focusGrid();
+  });
+  tabsEl.addEventListener('dblclick', e => {
+    const tab = e.target.closest('.sheet-tab');
+    if (tab && !e.target.closest('[data-menu]')) startRename(+tab.dataset.index);
+  });
+  tabsEl.addEventListener('contextmenu', e => {
+    const tab = e.target.closest('.sheet-tab');
+    if (!tab) return;
+    e.preventDefault();
+    switchSheet(+tab.dataset.index);
+    openSheetMenu(tabEls()[state.active]);
+  });
+  tabsEl.addEventListener('keydown', e => {
+    if (!e.target.classList.contains('sheet-tab')) return;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      switchSheet(state.active + (e.key === 'ArrowRight' ? 1 : -1));
+      tabEls()[state.active].focus();
+    } else if (e.key === 'F2') {
+      e.preventDefault();
+      startRename(state.active);
+    }
+  });
+  const addSheetBtn = $('#btn-add-sheet');
+  addSheetBtn.addEventListener('mousedown', e => e.preventDefault());
+  addSheetBtn.addEventListener('click', () => { addSheet(); focusGrid(); });
+
+  /* ================= ブック・CSV ================= */
+  $('#btn-new').addEventListener('click', () => {
+    changeSheets(() => {
+      state.sheets = [makeSheet('シート1')];
+      state.active = 0;
+    }, { title: '無題のブック' });
+    clip = null;
+    focusGrid();
+    toast('新しいブックを作成しました', { label: '元に戻す', run: undo });
   });
 
   function parseCSV(text) {
@@ -1313,17 +1653,22 @@
       catch (_) { text = new TextDecoder('shift_jis').decode(buf); }
       const rows = parseCSV(text.replace(/^﻿/, ''));
       const tooBig = rows.length > ROWS || rows.some(r => r.length > COLS);
-      commitAll();
-      const changes = Object.keys(state.cells).map(k => ({ k, after: undefined }));
+      // CSV は新しいシートとして、表示中のシートの右隣に追加する
+      const cells = {};
       rows.forEach((row, r) => row.forEach((v, c) => {
-        if (r < ROWS && c < COLS && v !== '') changes.push({ k: key(r, c), after: makeValueCell(v) });
+        if (r >= ROWS || c >= COLS || v === '') return;
+        const cell = normalizeCell(makeValueCell(v));
+        if (cell) cells[key(r, c)] = cell;
       }));
-      applyChanges(changes, { title: { before: state.title, after: file.name.replace(/\.[^.]+$/, '') || '無題のシート' } });
-      clip = null;
-      setCursor(0, 0);
-      gridWrap.scrollTo(0, 0);
+      const base = file.name.replace(/\.[^.]+$/, '').replace(/['!\[\]*?/\\:]/g, '_').trim().slice(0, MAX_SHEET_NAME) || 'CSV';
+      const sheet = makeSheet(uniqueSheetName(base), cells);
+      changeSheets(() => {
+        state.sheets.splice(state.active + 1, 0, sheet);
+        state.active += 1;
+      });
       focusGrid();
-      toast(tooBig ? `${file.name} を読み込みました（${ROWS}行 × ${COLS}列を超えた部分は省略）` : `${file.name} を読み込みました`, { label: '元に戻す', run: undo });
+      const note = tooBig ? `（${ROWS}行 × ${COLS}列を超えた部分は省略）` : '';
+      toast(`${file.name} を「${sheet.name}」シートに読み込みました${note}`, { label: '元に戻す', run: undo });
     } catch (_) {
       toast('ファイルを読み込めませんでした。CSV か TSV のテキストファイルか確認してください');
     }
@@ -1389,29 +1734,77 @@
   function save() {
     clearTimeout(saveTimer);
     try {
-      localStorage.setItem(STORE_KEY, JSON.stringify({ title: state.title, cells: state.cells, colW: state.colW, sample: state.sample }));
+      localStorage.setItem(STORE_KEY, JSON.stringify({
+        title: state.title,
+        active: state.active,
+        sample: state.sample,
+        sheets: state.sheets.map(s => ({ id: s.id, name: s.name, cells: s.cells, colW: s.colW })),
+      }));
       setSaveState('saved');
     } catch (_) {
       setSaveState('off');
     }
   }
+  function readCells(src) {
+    const cells = {};
+    if (!src || typeof src !== 'object') return cells;
+    for (const [k, c] of Object.entries(src)) {
+      const p = parseKey(k);
+      if (!p || !inBounds(p.r, p.c) || !c || typeof c.v !== 'string') continue;
+      const n = normalizeCell({ v: c.v, s: c.s && typeof c.s === 'object' ? c.s : undefined });
+      if (n) cells[k] = n;
+    }
+    return cells;
+  }
+  const readColW = src => (Array.isArray(src) && src.length === COLS && src.every(w => typeof w === 'number')
+    ? src.map(w => clamp(w, MIN_W, MAX_W))
+    : Array(COLS).fill(DEFAULT_W));
   function load() {
     try {
       const raw = localStorage.getItem(STORE_KEY);
-      if (!raw) return null;
-      const d = JSON.parse(raw);
-      if (!d || typeof d !== 'object' || !d.cells || typeof d.cells !== 'object') return null;
-      const cells = {};
-      for (const [k, c] of Object.entries(d.cells)) {
-        const p = parseKey(k);
-        if (!p || !inBounds(p.r, p.c) || !c || typeof c.v !== 'string') continue;
-        const n = normalizeCell({ v: c.v, s: c.s && typeof c.s === 'object' ? c.s : undefined });
-        if (n) cells[k] = n;
+      if (raw) {
+        const d = JSON.parse(raw);
+        if (d && Array.isArray(d.sheets) && d.sheets.length) {
+          const sheets = [];
+          for (const s of d.sheets) {
+            if (!s || typeof s !== 'object') continue;
+            const sheet = makeSheet('', readCells(s.cells), readColW(s.colW));
+            if (typeof s.id === 'string' && /^[\w-]{1,40}$/.test(s.id) && !sheets.some(x => x.id === s.id)) sheet.id = s.id;
+            const name = typeof s.name === 'string' ? s.name.trim().slice(0, MAX_SHEET_NAME) : '';
+            const ok = name && !/['!\[\]*?/\\:]/.test(name) && !sheets.some(x => normName(x.name) === normName(name));
+            sheet.name = ok ? name : '';
+            sheets.push(sheet);
+          }
+          // 名前が壊れていたシートには、空いている「シートN」を付け直す
+          for (const sheet of sheets.filter(s => !s.name)) {
+            let n = 1;
+            while (sheets.some(x => normName(x.name) === normName(`シート${n}`))) n++;
+            sheet.name = `シート${n}`;
+          }
+          if (sheets.length) {
+            return {
+              title: typeof d.title === 'string' && d.title ? d.title : '無題のブック',
+              sheets,
+              active: clamp(Number.isInteger(d.active) ? d.active : 0, 0, sheets.length - 1),
+              sample: !!d.sample,
+            };
+          }
+        }
       }
-      const colW = Array.isArray(d.colW) && d.colW.length === COLS && d.colW.every(w => typeof w === 'number')
-        ? d.colW.map(w => clamp(w, MIN_W, MAX_W))
-        : Array(COLS).fill(DEFAULT_W);
-      return { title: typeof d.title === 'string' && d.title ? d.title : '無題のシート', cells, colW, sample: !!d.sample };
+      // 複数シート対応前の保存データ（1枚だけのシート）を引き継ぐ。サンプルのままなら新しいサンプルを使う
+      const legacy = localStorage.getItem(LEGACY_STORE_KEY);
+      if (legacy) {
+        const d = JSON.parse(legacy);
+        if (d && d.cells && typeof d.cells === 'object' && !d.sample) {
+          return {
+            title: typeof d.title === 'string' && d.title ? d.title : '無題のブック',
+            sheets: [makeSheet('シート1', readCells(d.cells), readColW(d.colW))],
+            active: 0,
+            sample: false,
+          };
+        }
+      }
+      return null;
     } catch (_) {
       return null;
     }
@@ -1426,7 +1819,11 @@
   window.addEventListener('resize', () => { renderSelection(); closePopovers(); });
 
   /* ================= 起動 ================= */
-  Object.assign(state, load() || sampleState());
+  const initial = load() || sampleState();
+  state.title = initial.title;
+  state.sheets = initial.sheets;
+  state.active = initial.active;
+  state.sample = initial.sample;
   buildGrid();
   setTitle(state.title);
   $('#fn-list').innerHTML = Object.keys(FN).sort().map(n => `<code>${n}</code>`).join('');
@@ -1434,10 +1831,11 @@
     document.querySelectorAll('[title]').forEach(el => { el.title = el.title.replace(/Ctrl\+/g, '⌘'); });
     document.querySelectorAll('kbd[data-mod]').forEach(k => { k.textContent = '⌘'; });
   }
-  if (coarse) $('#hint').textContent = 'タップで選択、もう一度タップで編集';
   setSaveState(storageOK() ? 'idle' : 'off');
+  restoreView();
   renderCells();
   renderSelection();
+  renderTabs();
   renderChrome();
   focusGrid();
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => renderSelection());
