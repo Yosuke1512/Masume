@@ -878,6 +878,7 @@
   }
   function afterChange() {
     state.sample = false;
+    noteEdit();
     syncColumns();
     renderCells();
     renderSelection();
@@ -1354,6 +1355,7 @@
       handle.removeEventListener('pointermove', onMove);
       handle.removeEventListener('pointerup', onUp);
       handle.removeEventListener('pointercancel', onUp);
+      noteEdit();
       scheduleSave();
       focusGrid();
     };
@@ -1434,7 +1436,7 @@
   });
   nameBox.addEventListener('blur', () => renderSelection());
 
-  titleInput.addEventListener('input', () => { state.title = titleInput.value; scheduleSave(); });
+  titleInput.addEventListener('input', () => { state.title = titleInput.value; noteEdit(); scheduleSave(); });
   titleInput.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); focusGrid(); } });
   titleInput.addEventListener('blur', () => { if (!titleInput.value.trim()) { setTitle('無題のブック'); scheduleSave(); } });
 
@@ -2323,6 +2325,8 @@
 
   /* ================= ブック・CSV ================= */
   $('#btn-new').addEventListener('click', () => {
+    // デスクトップ版ではファイルを閉じて新しく始める（保存していなければ尋ねる）
+    if (desktop) { desktopCommand('new'); return; }
     changeSheets(() => {
       state.sheets = [makeSheet('シート1')];
       state.active = 0;
@@ -2356,8 +2360,12 @@
     const file = csvInput.files && csvInput.files[0];
     csvInput.value = '';
     if (!file) return;
+    try { importCsv(file.name, await file.arrayBuffer()); }
+    catch (_) { toast('ファイルを読み込めませんでした。CSV か TSV のテキストファイルか確認してください'); }
+  });
+  // name はファイル名、buf は中身（ArrayBuffer / Uint8Array）
+  function importCsv(name, buf) {
     try {
-      const buf = await file.arrayBuffer();
       let text;
       // Excel で保存した日本語 CSV は Shift_JIS のことが多いので、UTF-8 で読めなければ切り替える
       try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); }
@@ -2371,7 +2379,7 @@
         const cell = normalizeCell(makeValueCell(v));
         if (cell) cells[key(r, c)] = cell;
       }));
-      const base = file.name.replace(/\.[^.]+$/, '').replace(/['!\[\]*?/\\:]/g, '_').trim().slice(0, MAX_SHEET_NAME) || 'CSV';
+      const base = name.replace(/\.[^.]+$/, '').replace(/['!\[\]*?/\\:]/g, '_').trim().slice(0, MAX_SHEET_NAME) || 'CSV';
       const sheet = makeSheet(uniqueSheetName(base), cells);
       changeSheets(() => {
         state.sheets.splice(state.active + 1, 0, sheet);
@@ -2379,11 +2387,11 @@
       });
       focusGrid();
       const note = tooBig ? `（${ROWS}行 × ${COLS}列を超えた部分は省略）` : '';
-      toast(`${file.name} を「${sheet.name}」シートに読み込みました${note}`, { label: '元に戻す', run: undo });
+      toast(`${name} を「${sheet.name}」シートに読み込みました${note}`, { label: '元に戻す', run: undo });
     } catch (_) {
       toast('ファイルを読み込めませんでした。CSV か TSV のテキストファイルか確認してください');
     }
-  });
+  }
 
   function toCSV() {
     let maxR = -1, maxC = -1;
@@ -2433,6 +2441,13 @@
   let saveTimer = 0;
   function storageOK() { try { localStorage.getItem(STORE_KEY); return true; } catch (_) { return false; } }
   function setSaveState(s) {
+    // デスクトップ版では、ブラウザへの自動保存ではなくファイルに保存したかどうかを出す
+    if (desktop) {
+      saveStatus.dataset.state = docDirty || !docPath ? 'saving' : 'saved';
+      saveText.textContent = docDirty ? '未保存の変更あり' : docPath ? '保存済み' : 'ファイル未保存';
+      saveStatus.title = docPath ? docPath : 'Ctrl+S でファイルに保存できます';
+      return;
+    }
     saveStatus.dataset.state = s;
     saveText.textContent = { idle: '自動保存', saving: '保存中…', saved: '保存済み', off: '保存できません' }[s];
     saveStatus.title = s === 'off' ? 'この環境ではブラウザに保存できないため、ページを閉じると内容は消えます' : '編集内容はこのブラウザに自動で保存されます';
@@ -2442,15 +2457,18 @@
     setSaveState('saving');
     saveTimer = setTimeout(save, 400);
   }
+  // ブックを保存用のデータにする（ブラウザへの自動保存とデスクトップ版のファイルで同じ形）
+  const bookData = () => ({
+    title: state.title,
+    active: state.active,
+    sample: state.sample,
+    sheets: state.sheets.map(s => ({ id: s.id, name: s.name, cells: s.cells, colW: s.colW, charts: s.charts })),
+  });
   function save() {
     clearTimeout(saveTimer);
+    saveTimer = 0;
     try {
-      localStorage.setItem(STORE_KEY, JSON.stringify({
-        title: state.title,
-        active: state.active,
-        sample: state.sample,
-        sheets: state.sheets.map(s => ({ id: s.id, name: s.name, cells: s.cells, colW: s.colW, charts: s.charts })),
-      }));
+      localStorage.setItem(STORE_KEY, JSON.stringify(bookData()));
       setSaveState('saved');
     } catch (_) {
       setSaveState('off');
@@ -2491,6 +2509,33 @@
     }
     return out;
   }
+  // bookData() の形のデータを読み、壊れた部分は直す。ブックとして読めなければ null
+  function readBook(d) {
+    if (!d || typeof d !== 'object' || !Array.isArray(d.sheets)) return null;
+    const sheets = [];
+    for (const s of d.sheets) {
+      if (!s || typeof s !== 'object') continue;
+      const sheet = makeSheet('', readCells(s.cells), readColW(s.colW), readCharts(s.charts));
+      if (typeof s.id === 'string' && /^[\w-]{1,40}$/.test(s.id) && !sheets.some(x => x.id === s.id)) sheet.id = s.id;
+      const name = typeof s.name === 'string' ? s.name.trim().slice(0, MAX_SHEET_NAME) : '';
+      const ok = name && !/['!\[\]*?/\\:]/.test(name) && !sheets.some(x => normName(x.name) === normName(name));
+      sheet.name = ok ? name : '';
+      sheets.push(sheet);
+    }
+    if (!sheets.length) return null;
+    // 名前が壊れていたシートには、空いている「シートN」を付け直す
+    for (const sheet of sheets.filter(s => !s.name)) {
+      let n = 1;
+      while (sheets.some(x => normName(x.name) === normName(`シート${n}`))) n++;
+      sheet.name = `シート${n}`;
+    }
+    return {
+      title: typeof d.title === 'string' && d.title ? d.title : '無題のブック',
+      sheets,
+      active: clamp(Number.isInteger(d.active) ? d.active : 0, 0, sheets.length - 1),
+      sample: !!d.sample,
+    };
+  }
   function load() {
     try {
       const raw = localStorage.getItem(STORE_KEY);
@@ -2498,32 +2543,8 @@
         const d = JSON.parse(raw);
         // 手を付けていないサンプルなら、保存されたものではなく最新のサンプルを出す
         if (d && d.sample) return null;
-        if (d && Array.isArray(d.sheets) && d.sheets.length) {
-          const sheets = [];
-          for (const s of d.sheets) {
-            if (!s || typeof s !== 'object') continue;
-            const sheet = makeSheet('', readCells(s.cells), readColW(s.colW), readCharts(s.charts));
-            if (typeof s.id === 'string' && /^[\w-]{1,40}$/.test(s.id) && !sheets.some(x => x.id === s.id)) sheet.id = s.id;
-            const name = typeof s.name === 'string' ? s.name.trim().slice(0, MAX_SHEET_NAME) : '';
-            const ok = name && !/['!\[\]*?/\\:]/.test(name) && !sheets.some(x => normName(x.name) === normName(name));
-            sheet.name = ok ? name : '';
-            sheets.push(sheet);
-          }
-          // 名前が壊れていたシートには、空いている「シートN」を付け直す
-          for (const sheet of sheets.filter(s => !s.name)) {
-            let n = 1;
-            while (sheets.some(x => normName(x.name) === normName(`シート${n}`))) n++;
-            sheet.name = `シート${n}`;
-          }
-          if (sheets.length) {
-            return {
-              title: typeof d.title === 'string' && d.title ? d.title : '無題のブック',
-              sheets,
-              active: clamp(Number.isInteger(d.active) ? d.active : 0, 0, sheets.length - 1),
-              sample: !!d.sample,
-            };
-          }
-        }
+        const book = readBook(d);
+        if (book) return book;
       }
       // 複数シート対応前の保存データ（1枚だけのシート）を引き継ぐ。サンプルのままなら新しいサンプルを使う
       const legacy = localStorage.getItem(LEGACY_STORE_KEY);
@@ -2543,7 +2564,138 @@
       return null;
     }
   }
-  window.addEventListener('pagehide', () => { if (saveStatus.dataset.state === 'saving') save(); });
+  window.addEventListener('pagehide', () => { if (saveTimer) save(); });
+
+  /* ================= デスクトップ版 ================= */
+  // Electron で開いたときだけ、preload.js が window.masumeDesktop を用意する（ブラウザでは使わない）
+  // 編集中の内容はブラウザ版と同じく自動で保存され、次に起動したときに戻る。ファイルへの保存は Ctrl+S
+  const desktop = window.masumeDesktop || null;
+  const DOC_KEY = 'masume:desktop-doc';
+  let docPath = null, docDirty = false;
+  const baseName = p => p.split(/[\\/]/).pop().replace(/\.masume$/i, '');
+  const docName = () => (docPath ? baseName(docPath) : state.title || '無題のブック');
+  // ウィンドウのタイトル・保存状態の表示・次回起動のための記録をそろえる
+  function syncDoc() {
+    if (!desktop) return;
+    document.title = `${docDirty ? '● ' : ''}${docName()} — Masume`;
+    setSaveState();
+    try { localStorage.setItem(DOC_KEY, JSON.stringify({ path: docPath, dirty: docDirty })); } catch (_) { /* 記録できなくても続ける */ }
+  }
+  // 内容を変えたときに呼ぶ。ファイルに保存していない変更があることを示す
+  function noteEdit() {
+    if (!desktop) return;
+    docDirty = true;
+    syncDoc();
+  }
+  function setDoc(path, dirty) { docPath = path; docDirty = dirty; syncDoc(); }
+  // 開いているブックを入れ替える。元に戻す履歴は消える
+  function replaceBook(book) {
+    commitAll();
+    closePopovers();
+    hideToast();
+    clip = null;
+    undoStack.length = 0;
+    redoStack.length = 0;
+    state.sheets = book.sheets;
+    state.active = book.active;
+    state.sample = false;
+    setTitle(book.title);
+    restoreView();
+    syncColumns();
+    renderCells();
+    renderSelection();
+    renderTabs();
+    renderChrome();
+    scheduleSave();
+    focusGrid();
+  }
+  const errorText = e => String((e && e.message) || e).replace(/^.*Error: /, '');
+  async function saveBook(as) {
+    commitAll();
+    try {
+      const text = JSON.stringify({ format: 'masume', version: 1, ...bookData(), sample: false });
+      const res = await desktop.saveBook({ text, path: as ? null : docPath, name: docName() });
+      if (!res) return false;
+      setDoc(res.path, false);
+      toast(`「${baseName(res.path)}」に保存しました`);
+      return true;
+    } catch (e) {
+      toast(`保存できませんでした（${errorText(e)}）`);
+      return false;
+    }
+  }
+  // 保存していない変更があれば、保存するか尋ねる。続けてよければ true
+  async function confirmDiscard() {
+    if (!docDirty) return true;
+    const answer = await desktop.confirmDiscard(docName());
+    return answer === 'save' ? saveBook(false) : answer === 'discard';
+  }
+  function openBookText(file) {
+    let book = null;
+    try { book = readBook(JSON.parse(file.text)); } catch (_) { book = null; }
+    if (!book) { toast(`「${baseName(file.path)}」は Masume のブックとして読めませんでした`); return; }
+    replaceBook(book);
+    setDoc(file.path, false);
+  }
+  async function desktopCommand(cmd, arg) {
+    try {
+      // 文字を入力している欄では、元に戻す・やり直すはその欄の文字に対して行う
+      const el = document.activeElement;
+      const typing = editing || (el && el !== editor && el.tagName === 'INPUT');
+      switch (cmd) {
+        case 'new':
+          if (await confirmDiscard()) { replaceBook({ title: '無題のブック', sheets: [makeSheet('シート1')], active: 0 }); setDoc(null, false); }
+          break;
+        case 'open':
+          if (await confirmDiscard()) { const file = await desktop.openBook(); if (file) openBookText(file); }
+          break;
+        case 'open-path':
+          if (arg && (await confirmDiscard())) openBookText(arg);
+          break;
+        case 'save': await saveBook(false); break;
+        case 'saveAs': await saveBook(true); break;
+        case 'importCsv': { const file = await desktop.openCsv(); if (file) importCsv(file.name, file.data); break; }
+        case 'exportCsv': {
+          commitAll();
+          const csv = toCSV();
+          if (!csv) { toast('シートが空なので書き出すものがありません'); break; }
+          // Excel で開いても文字化けしないよう、先頭に BOM を付ける
+          const saved = await desktop.exportCsv({ text: '﻿' + csv, name: `${docName()}_${activeSheet().name}` });
+          if (saved) toast(`「${saved.split(/[\\/]/).pop()}」に書き出しました`);
+          break;
+        }
+        case 'undo': case 'redo':
+          if (typing) document.execCommand(cmd);
+          else if (cmd === 'undo') undo();
+          else redo();
+          break;
+        case 'insertChart': insertChart(); break;
+        case 'help': togglePopover(helpPop, $('#btn-help')); break;
+      }
+    } catch (e) {
+      toast(`操作できませんでした（${errorText(e)}）`);
+    }
+  }
+  // ファイルのドロップ: CSV / TSV は新しいシートに読み込み、デスクトップ版では .masume のブックも開く
+  document.addEventListener('dragover', e => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) e.preventDefault(); });
+  document.addEventListener('drop', async e => {
+    const file = e.dataTransfer && e.dataTransfer.files[0];
+    if (!file) return;
+    e.preventDefault();
+    if (/\.masume$/i.test(file.name)) {
+      const path = desktop && desktop.pathForFile(file);
+      if (path) desktopCommand('open-path', await desktop.readBook(path).catch(() => ({ path, text: '' })));
+      else toast('Masume のブックはデスクトップ版で開けます');
+    } else if (/\.(csv|tsv|txt)$/i.test(file.name)) importCsv(file.name, await file.arrayBuffer());
+    else toast('読み込めるのは CSV・TSV・テキストファイルです');
+  });
+  if (desktop) {
+    try {
+      const d = JSON.parse(localStorage.getItem(DOC_KEY) || 'null');
+      if (d && (typeof d.path === 'string' || d.path === null)) { docPath = d.path; docDirty = !!d.dirty; }
+    } catch (_) { /* 記録が読めなければ新しいブックとして扱う */ }
+    desktop.onCommand((cmd, arg) => { desktopCommand(cmd, arg); });
+  }
 
   /* ================= グローバル ================= */
   document.addEventListener('keydown', e => {
@@ -2572,6 +2724,7 @@
     document.querySelectorAll('kbd[data-mod]').forEach(k => { k.textContent = '⌘'; });
   }
   setSaveState(storageOK() ? 'idle' : 'off');
+  syncDoc();
   restoreView();
   renderCells();
   renderSelection();

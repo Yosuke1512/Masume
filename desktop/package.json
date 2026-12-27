@@ -1,0 +1,67 @@
+{
+  "name": "masume-desktop",
+  "productName": "Masume",
+  "version": "0.1.0",
+  "description": "モダンな見た目の簡易表計算アプリ Masume のデスクトップ版",
+  "author": "Yosuke1512",
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "main.js",
+  "desktopName": "masume.desktop",
+  "scripts": {
+    "copy-web": "node scripts/copy-web.mjs",
+    "start": "npm run copy-web && electron .",
+    "dist:win": "npm run copy-web && electron-builder --win --publish never",
+    "dist:linux": "npm run copy-web && electron-builder --linux --publish never"
+  },
+  "build": {
+    "appId": "io.github.yosuke1512.masume",
+    "productName": "Masume",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "web/**/*",
+      "build/icon.png"
+    ],
+    "fileAssociations": [
+      {
+        "ext": "masume",
+        "name": "Masume ブック",
+        "description": "Masume ブック",
+        "role": "Editor"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "artifactName": "${productName}-Setup-${version}.${ext}",
+      "shortcutName": "Masume"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-portable.${ext}"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "icon": "build/icon.png",
+      "category": "Office",
+      "executableName": "masume",
+      "syncDesktopName": true,
+      "artifactName": "${productName}-${version}.${ext}"
+    }
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  }
+}
