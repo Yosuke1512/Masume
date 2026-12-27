@@ -76,6 +76,13 @@
       </button>
       <button id="btn-clear-fmt" class="tb" type="button" aria-label="書式をクリア" title="書式をクリア"><svg viewBox="0 0 24 24"><path d="M4 7V4h16v3"/><path d="M5 20h6"/><path d="M13 4 8 20"/><path d="m15 15 5 5"/><path d="m20 15-5 5"/></svg></button>
     </div>
+    <span class="tb-sep"></span>
+    <div class="tb-group">
+      <button id="btn-chart" class="tb tb-wide" type="button" aria-label="グラフを作成" title="選択範囲からグラフを作成">
+        <svg viewBox="0 0 24 24"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>
+        <span class="tb-label">グラフ</span>
+      </button>
+    </div>
   </div>
 
   <div class="formulabar">
@@ -133,6 +140,37 @@
   <button type="button" role="menuitem" data-act="delete" class="danger">削除</button>
 </div>
 
+<div id="chart-pop" class="popover chart-pop" role="dialog" aria-label="グラフの設定" hidden>
+  <div class="field">
+    <span class="field-label" id="chart-type-label">種類</span>
+    <div class="seg" role="radiogroup" aria-labelledby="chart-type-label">
+      <button type="button" role="radio" data-type="column" aria-checked="false"><svg viewBox="0 0 24 24"><rect x="4.5" y="11" width="4" height="9" rx="1"/><rect x="10" y="5" width="4" height="15" rx="1"/><rect x="15.5" y="8" width="4" height="12" rx="1"/></svg>縦棒</button>
+      <button type="button" role="radio" data-type="bar" aria-checked="false"><svg viewBox="0 0 24 24"><rect x="4" y="4.5" width="9" height="4" rx="1"/><rect x="4" y="10" width="15" height="4" rx="1"/><rect x="4" y="15.5" width="12" height="4" rx="1"/></svg>横棒</button>
+      <button type="button" role="radio" data-type="line" aria-checked="false"><svg viewBox="0 0 24 24"><path d="m3 17 5-6 4 3 4-7 5 4"/></svg>折れ線</button>
+      <button type="button" role="radio" data-type="pie" aria-checked="false"><svg viewBox="0 0 24 24"><path d="M21.2 15.9A10 10 0 1 1 8 2.8"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></svg>円</button>
+    </div>
+    <p id="chart-hint" class="field-hint" hidden></p>
+  </div>
+  <label class="field">
+    <span class="field-label">タイトル</span>
+    <input id="chart-title" class="field-input" type="text" maxlength="80" spellcheck="false" autocomplete="off" placeholder="なし">
+  </label>
+  <label class="field">
+    <span class="field-label">データの範囲</span>
+    <input id="chart-range" class="field-input mono" type="text" spellcheck="false" autocomplete="off" placeholder="A3:D9">
+  </label>
+  <div class="field">
+    <span class="field-label" id="chart-by-label">系列</span>
+    <div class="seg seg-row" role="radiogroup" aria-labelledby="chart-by-label">
+      <button type="button" role="radio" data-by="col" aria-checked="false">列ごと</button>
+      <button type="button" role="radio" data-by="row" aria-checked="false">行ごと</button>
+    </div>
+  </div>
+  <div class="pop-foot">
+    <button id="chart-delete" class="btn-danger" type="button">グラフを削除</button>
+  </div>
+</div>
+
 <div id="help" class="popover help" role="dialog" aria-label="使い方" hidden>
   <h2>操作</h2>
   <dl class="keys">
@@ -148,6 +186,9 @@
   </dl>
   <h2>シート</h2>
   <p>下のタブでシートを切り替えます。<code>+</code> で追加、タブをダブルクリックで名前の変更、右クリック（または表示中のタブの ▾）で複製・移動・削除ができます。</p>
+  <h2>グラフ</h2>
+  <p>範囲を選んでツールバーの「グラフ」を押すと作成されます。1つのセルだけを選んでいるときは、まわりの表全体を使います。1行目・1列目の文字は系列名・項目名になります。</p>
+  <p>グラフはドラッグで移動、右下の角で大きさの変更、ダブルクリックで種類・タイトル・範囲を変更できます。選んで <kbd>Delete</kbd> で削除します。セルの値を変えるとグラフもすぐに変わります。</p>
   <h2>数式</h2>
   <p><code>=</code> で始めると数式になります。入力中にセルをクリックまたはドラッグすると、その番地が数式に入ります。</p>
   <p>コピーして貼り付けると参照は自動でずれます。<code>$B$17</code> のように <code>$</code> を付けた部分は固定されます。</p>

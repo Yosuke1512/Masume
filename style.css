@@ -25,6 +25,9 @@
   --fill-blue: #dbe7f6;
   --shadow: 0 1px 2px rgba(18, 40, 30, 0.05), 0 6px 18px rgba(18, 40, 30, 0.06);
   --shadow-lg: 0 2px 6px rgba(18, 40, 30, 0.08), 0 16px 40px rgba(18, 40, 30, 0.14);
+  --chart-1: #1d7a56; --chart-2: #2f68c9; --chart-3: #d08a1e; --chart-4: #c4553a;
+  --chart-5: #7b5cc4; --chart-6: #2b97a8; --chart-7: #a04f86; --chart-8: #6b7a71;
+  --on-chart: #ffffff;
 
   --font-ui: "IBM Plex Sans", "IBM Plex Sans JP", "Hiragino Sans", "Yu Gothic UI", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
@@ -45,6 +48,9 @@
     --fill-gray: #232927; --fill-green: #16342a; --fill-yellow: #37301a; --fill-red: #3c2420; --fill-blue: #192a40;
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 18px rgba(0, 0, 0, 0.25);
     --shadow-lg: 0 2px 6px rgba(0, 0, 0, 0.4), 0 16px 40px rgba(0, 0, 0, 0.45);
+    --chart-1: #4fc497; --chart-2: #7ea8ff; --chart-3: #f0b04f; --chart-4: #ff8d6b;
+    --chart-5: #a98bff; --chart-6: #5cc8d8; --chart-7: #e07dbf; --chart-8: #9aa89f;
+    --on-chart: #07110c;
     color-scheme: dark;
   }
 }
@@ -59,6 +65,9 @@
   --fill-gray: #232927; --fill-green: #16342a; --fill-yellow: #37301a; --fill-red: #3c2420; --fill-blue: #192a40;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 18px rgba(0, 0, 0, 0.25);
   --shadow-lg: 0 2px 6px rgba(0, 0, 0, 0.4), 0 16px 40px rgba(0, 0, 0, 0.45);
+  --chart-1: #4fc497; --chart-2: #7ea8ff; --chart-3: #f0b04f; --chart-4: #ff8d6b;
+  --chart-5: #a98bff; --chart-6: #5cc8d8; --chart-7: #e07dbf; --chart-8: #9aa89f;
+  --on-chart: #07110c;
   color-scheme: dark;
 }
 
@@ -158,6 +167,8 @@ button, input, select { font: inherit; color: inherit; }
 .tb:disabled { opacity: 0.35; cursor: default; background: transparent; color: var(--fg-muted); }
 .tb-text { font-family: var(--font-mono); font-size: 10.5px; font-weight: 500; letter-spacing: -0.03em; }
 .tb .fill-icon { width: 15px; height: 15px; margin-top: -3px; }
+.tb-wide { width: auto; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px 0 8px; }
+.tb-label { font-size: 13px; }
 .fill-bar { position: absolute; left: 8px; right: 8px; bottom: 5px; height: 4px; border-radius: 2px; box-shadow: inset 0 0 0 1px var(--line-strong); }
 .select-wrap { position: relative; display: inline-flex; margin-right: 2px; }
 .select-wrap::after {
@@ -225,8 +236,9 @@ button, input, select { font: inherit; color: inherit; }
   overflow: hidden;
 }
 .grid td { color: var(--fg); line-height: calc(var(--row-h) - 1px); cursor: cell; }
+/* 重なり順: 選択枠 2 < グラフ 4 < 編集中のセル 5 < 見出し 6（グラフは見出しの下にスクロールして隠れる） */
 .grid thead th {
-  position: sticky; top: 0; z-index: 3;
+  position: sticky; top: 0; z-index: 6;
   overflow: visible;
   background: var(--surface-2);
   border-bottom-color: var(--line-strong);
@@ -236,7 +248,7 @@ button, input, select { font: inherit; color: inherit; }
   cursor: default;
 }
 .grid tbody th {
-  position: sticky; left: 0; z-index: 3;
+  position: sticky; left: 0; z-index: 6;
   padding: 0;
   background: var(--surface-2);
   border-right-color: var(--line-strong);
@@ -245,7 +257,7 @@ button, input, select { font: inherit; color: inherit; }
   text-align: center;
   cursor: default;
 }
-.grid thead th.corner { left: 0; z-index: 4; border-right-color: var(--line-strong); }
+.grid thead th.corner { left: 0; z-index: 7; border-right-color: var(--line-strong); }
 .grid th.hl {
   background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface-2);
   color: var(--accent-strong);
@@ -281,6 +293,83 @@ button, input, select { font: inherit; color: inherit; }
 .cell-editor:focus, .cell-editor:focus-visible { outline: none; }
 .cell-editor.editing { z-index: 5; opacity: 1; pointer-events: auto; caret-color: var(--accent); box-shadow: var(--shadow-lg); }
 .cell-editor.formula { font-family: var(--font-mono); font-size: 12.5px; }
+
+/* ---------- Charts ---------- */
+.chart {
+  position: absolute; z-index: 4;
+  display: flex; flex-direction: column;
+  padding: 8px 12px 10px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  cursor: grab;
+  user-select: none; -webkit-user-select: none;
+}
+.chart:focus, .chart:focus-visible { outline: none; }
+.chart.selected { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-lg); touch-action: none; }
+.chart.dragging { cursor: grabbing; }
+.chart.resizing { cursor: nwse-resize; }
+.chart-head { display: flex; align-items: center; gap: 8px; min-height: 26px; }
+.chart-title { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chart-title.placeholder { color: var(--fg-faint); font-family: var(--font-mono); font-size: 12px; font-weight: 500; }
+.chart-tools { display: flex; gap: 2px; margin-right: -6px; opacity: 0; transition: opacity 120ms ease-out; }
+.chart:hover .chart-tools, .chart.selected .chart-tools { opacity: 1; }
+.chart-btn {
+  width: 26px; height: 26px;
+  display: grid; place-items: center;
+  border: 0; border-radius: 7px;
+  background: transparent; color: var(--fg-muted);
+  cursor: pointer;
+}
+.chart-btn:hover { background: var(--surface-3); color: var(--fg); }
+.chart-btn[data-act="delete"]:hover { color: var(--danger); }
+.chart-btn[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent-strong); }
+.chart-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.chart-legend {
+  display: flex; flex-wrap: wrap; gap: 2px 12px;
+  max-height: 36px; overflow: hidden;
+  margin-top: 2px;
+  font-size: 11.5px; color: var(--fg-muted);
+}
+.chart-legend .lg { display: inline-flex; align-items: center; gap: 5px; max-width: 160px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chart-legend i { width: 8px; height: 8px; flex-shrink: 0; border-radius: 2px; background: var(--c); }
+.chart-plot { position: relative; flex: 1; min-height: 0; margin-top: 8px; }
+.chart-plot svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: visible; }
+.chart-empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 0 12px; text-align: center; font-size: 12.5px; color: var(--fg-faint); }
+.chart text { font-family: var(--font-ui); font-size: 11px; fill: var(--fg-muted); }
+.chart .tick { font-family: var(--font-mono); font-size: 10.5px; fill: var(--fg-faint); }
+.chart .gl { stroke: var(--line); shape-rendering: crispEdges; }
+.chart .ax { stroke: var(--line-strong); shape-rendering: crispEdges; }
+.chart .bar { fill: var(--c); }
+.chart .bar:hover, .chart .slice:hover { opacity: 0.82; }
+.chart .ln { fill: none; stroke: var(--c); stroke-width: 2.25; stroke-linejoin: round; stroke-linecap: round; }
+.chart .area { fill: var(--c); opacity: 0.1; }
+.chart .dot { fill: var(--surface); stroke: var(--c); stroke-width: 2; }
+.chart .hit { fill: transparent; }
+.chart .slice { fill: var(--c); stroke: var(--surface); stroke-width: 2; stroke-linejoin: round; }
+.chart .slice-label { fill: var(--on-chart); font-size: 11px; font-weight: 600; pointer-events: none; }
+.chart .center-v { fill: var(--fg); font-family: var(--font-mono); font-size: 15px; font-weight: 500; }
+.chart .center-l { fill: var(--fg-faint); }
+.chart-tip {
+  position: absolute; z-index: 2;
+  display: grid; gap: 1px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--fg); color: var(--bg);
+  font-size: 12px; line-height: 1.45; white-space: nowrap;
+  box-shadow: var(--shadow-lg);
+  pointer-events: none;
+}
+.chart-tip b { font-family: var(--font-mono); font-weight: 500; }
+.chart-resize { position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; cursor: nwse-resize; opacity: 0; touch-action: none; }
+.chart-resize::after {
+  content: ""; position: absolute; right: 5px; bottom: 5px;
+  width: 7px; height: 7px;
+  border-right: 2px solid var(--fg-faint); border-bottom: 2px solid var(--fg-faint);
+  border-bottom-right-radius: 3px;
+}
+.chart:hover .chart-resize, .chart.selected .chart-resize { opacity: 1; }
 
 /* ---------- Status bar ---------- */
 .statusbar {
@@ -387,6 +476,38 @@ kbd {
   background: var(--surface-2); color: var(--fg);
 }
 .fn-list { display: flex; flex-wrap: wrap; gap: 5px; }
+.chart-pop { width: min(320px, calc(100vw - 32px)); display: grid; gap: 14px; padding: 14px; }
+.field { display: grid; gap: 6px; }
+.field-label { font-size: 12px; font-weight: 600; color: var(--fg-muted); }
+.field-input {
+  height: 32px; min-width: 0; padding: 0 10px;
+  border: 1px solid var(--line-strong); border-radius: 8px;
+  background: var(--surface);
+  font-size: 13px;
+}
+.field-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.field-input.mono { font-family: var(--font-mono); font-size: 12.5px; }
+.field-hint { margin: 0; font-size: 11.5px; line-height: 1.5; color: var(--fg-faint); }
+.seg {
+  display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px;
+  padding: 3px;
+  background: var(--surface-2);
+  border: 1px solid var(--line); border-radius: 10px;
+}
+.seg button {
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+  padding: 6px 4px;
+  border: 0; border-radius: 7px;
+  background: transparent; color: var(--fg-muted);
+  font-size: 11.5px; cursor: pointer;
+}
+.seg button:hover { color: var(--fg); }
+.seg button[aria-checked="true"] { background: var(--surface); color: var(--accent-strong); font-weight: 600; box-shadow: var(--shadow); }
+.seg svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.seg-row button { padding: 6px; font-size: 12.5px; }
+.pop-foot { display: flex; justify-content: flex-end; padding-top: 12px; border-top: 1px solid var(--line); }
+.btn-danger { padding: 5px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--danger); font-size: 12.5px; font-weight: 500; cursor: pointer; }
+.btn-danger:hover { background: var(--fill-red); }
 .toast {
   position: fixed; z-index: 40;
   left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px));
@@ -407,6 +528,11 @@ kbd {
   .save-status #save-text { display: none; }
   .namebox { width: 72px; padding: 0 8px; }
   .tb-sep { margin: 0 2px; }
+  .tb-wide { width: 32px; padding: 0; justify-content: center; }
+  .tb-label { display: none; }
+}
+@media (pointer: coarse) {
+  .chart-resize { width: 30px; height: 30px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .sel-active { transition: none; }

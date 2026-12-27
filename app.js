@@ -29,6 +29,16 @@
     return '=' + body.split(/("(?:[^"]|"")*")/).map((seg, i) => (i % 2 ? seg : toHalf(seg).replace(/、/g, ','))).join('');
   }
 
+  // 「A3:D9」「b4」のような番地・範囲の文字列を読む（全角や $ 付きでもよい）
+  function parseRangeRef(text) {
+    const m = /^\s*\$?([A-Z]{1,3})\$?(\d+)\s*(?::\s*\$?([A-Z]{1,3})\$?(\d+)\s*)?$/.exec(toHalf(String(text)).toUpperCase());
+    if (!m) return null;
+    const p = { r: +m[2] - 1, c: colIndex(m[1]) }, q = m[3] ? { r: +m[4] - 1, c: colIndex(m[3]) } : p;
+    if (!inBounds(p.r, p.c) || !inBounds(q.r, q.c)) return null;
+    return { r0: Math.min(p.r, q.r), r1: Math.max(p.r, q.r), c0: Math.min(p.c, q.c), c1: Math.max(p.c, q.c) };
+  }
+  const rangeText = g => (g.r0 === g.r1 && g.c0 === g.c1 ? key(g.r0, g.c0) : `${key(g.r0, g.c0)}:${key(g.r1, g.c1)}`);
+
   // シート名の比較は全角・半角と大文字・小文字を区別しない（数式は全角が半角に直されるため）
   const normName = s => toHalf(String(s)).trim().toLowerCase();
   // 引用符なしで書けるシート名に使えない文字。これを含む名前は 'シート 2'!A1 のように囲む
@@ -506,15 +516,16 @@
   }
 
   /* ================= 状態 ================= */
-  // ブック = 複数のシート。各シートは { id, name, cells, colW } を持ち、表示中のシートの選択とスクロール位置も覚えておく
+  // ブック = 複数のシート。各シートは { id, name, cells, colW, charts } を持ち、表示中のシートの選択とスクロール位置も覚えておく
   const state = { title: '', sheets: [], active: 0, sample: false };
   const activeSheet = () => state.sheets[state.active];
   // 既存の処理は state.cells / state.colW で表示中のシートを扱う
   Object.defineProperty(state, 'cells', { get: () => activeSheet().cells });
   Object.defineProperty(state, 'colW', { get: () => activeSheet().colW });
   const findSheet = name => { const n = normName(name); return state.sheets.find(s => normName(s.name) === n); };
-  const newSheetId = () => 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-  const makeSheet = (name, cells = {}, colW = Array(COLS).fill(DEFAULT_W)) => ({ id: newSheetId(), name, cells, colW });
+  const newId = prefix => prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const newSheetId = () => newId('s'), newChartId = () => newId('c');
+  const makeSheet = (name, cells = {}, colW = Array(COLS).fill(DEFAULT_W), charts = []) => ({ id: newSheetId(), name, cells, colW, charts });
   function uniqueSheetName(base) {
     const taken = name => state.sheets.some(s => normName(s.name) === normName(name));
     if (base && !taken(base)) return base;
@@ -586,6 +597,8 @@
     colW[0] = 132; colW[4] = 112; colW[6] = 84;
     const ledger = makeSheet('家計簿', cells, colW);
     ledger.sel = { ar: 3, ac: 4, fr: 3, fc: 4 };
+    // 表の右（G列の右隣）に、費目ごとの月別支出の縦棒グラフを置く
+    ledger.charts = [{ id: newChartId(), type: 'column', range: 'A3:D9', by: 'col', title: '費目ごとの支出（1〜3月）', x: 784, y: 84, w: 440, h: 280 }];
 
     // 2枚目は 家計簿!E12 のように、1枚目を参照する数式でまとめる
     const sum = {};
@@ -676,6 +689,7 @@
       next.add(k);
     }
     shown = next;
+    renderCharts();
   }
 
   function placeBox(el, r0, c0, r1, c1) {
@@ -787,7 +801,8 @@
   }
 
   // changes: [{ k, after, sheet? }]。sheet を省くと表示中のシートが対象
-  // meta.title / meta.sheets（シートの並び・名前・表示中のシートの前後）も1つの履歴としてまとめて記録する
+  // meta.title / meta.sheets（シートの並び・名前・表示中のシートの前後）/ meta.charts（あるシートのグラフ一覧の前後）も
+  // 1つの履歴としてまとめて記録する
   function applyChanges(changes, meta) {
     const recs = [];
     for (const { k, after, sheet: target } of changes) {
@@ -856,15 +871,21 @@
     }
     const meta = entry.meta || {};
     if (meta.title) setTitle(dir < 0 ? meta.title.before : meta.title.after);
+    if (meta.charts) meta.charts.sheet.charts = clone(dir < 0 ? meta.charts.before : meta.charts.after);
+    // 別のシートのセルやグラフを戻すときは、そのシートを表示して変化が見えるようにする
+    const target = entry.recs.length ? entry.recs[0].sheet : meta.charts && meta.charts.sheet;
     if (meta.sheets) restoreSheets(dir < 0 ? meta.sheets.before : meta.sheets.after);
-    else if (entry.recs.length) {
-      // 別のシートのセルを戻すときは、そのシートを表示して変化が見えるようにする
-      const i = state.sheets.indexOf(entry.recs[0].sheet);
-      if (i >= 0) state.active = i;
-    }
+    else if (target && state.sheets.includes(target)) state.active = state.sheets.indexOf(target);
     if (activeSheet() !== prev) { stashView(prev); restoreView(); }
     if (!meta.sheets) selectRecs(entry.recs.filter(r => r.sheet === activeSheet()));
     afterChange();
+    if (meta.charts && !entry.recs.length) {
+      // グラフだけの変更なら、戻したグラフを選んで見える位置までスクロールする
+      const [from, to] = dir < 0 ? [meta.charts.after, meta.charts.before] : [meta.charts.before, meta.charts.after];
+      const ch = chartById(changedChartId(from, to));
+      if (ch) { ensureChartVisible(ch); selectChart(ch.id); }
+      return;
+    }
     ensureVisible(sel.ar, sel.ac);
   }
   function undo() {
@@ -1077,6 +1098,7 @@
   }
   function commitAll() { if (editing) commitEdit(); if (fxActive) commitFx(); }
   function focusGrid() {
+    deselectChart();
     if (coarse && !editing) {
       const a = document.activeElement;
       if (a && a !== document.body) a.blur();
@@ -1315,13 +1337,12 @@
     if (e.key === 'Escape') { e.preventDefault(); focusGrid(); renderSelection(); return; }
     if (e.key !== 'Enter') return;
     e.preventDefault();
-    const m = /^\s*([A-Z]+\d+)(?::([A-Z]+\d+))?\s*$/.exec(toHalf(nameBox.value).toUpperCase());
-    const p = m && parseKey(m[1]), q = m && (m[2] ? parseKey(m[2]) : p);
-    if (p && q && inBounds(p.r, p.c) && inBounds(q.r, q.c)) {
-      sel = { ar: p.r, ac: p.c, fr: q.r, fc: q.c };
+    const g = parseRangeRef(nameBox.value);
+    if (g) {
+      sel = { ar: g.r0, ac: g.c0, fr: g.r1, fc: g.c1 };
       focusGrid();
-      ensureVisible(q.r, q.c);
-      ensureVisible(p.r, p.c);
+      ensureVisible(g.r1, g.c1);
+      ensureVisible(g.r0, g.c0);
       renderSelection();
     } else toast(`「${nameBox.value}」は移動できません。B4 や A1:C10 の形で、Z100 までの番地を入力してください`);
   });
@@ -1371,6 +1392,8 @@
   const togglePopover = (pop, anchor) => (openPop && openPop.pop === pop ? closePopovers() : openPopover(pop, anchor));
   document.addEventListener('pointerdown', e => {
     if (openPop && !openPop.pop.contains(e.target) && !openPop.anchor.contains(e.target)) closePopovers();
+    // グラフとその設定の外を押したら、グラフの選択を外す
+    if (selChart && !(e.target.closest && e.target.closest('.chart, #chart-pop'))) deselectChart();
   }, true);
 
   const fillPop = $('#fill-pop'), helpPop = $('#help');
@@ -1475,7 +1498,8 @@
   function duplicateSheet(i) {
     const src = state.sheets[i];
     changeSheets(() => {
-      const copy = makeSheet(uniqueSheetName(src.name), clone(src.cells), src.colW.slice());
+      const charts = src.charts.map(ch => ({ ...clone(ch), id: newChartId() }));
+      const copy = makeSheet(uniqueSheetName(src.name), clone(src.cells), src.colW.slice(), charts);
       copy.sel = { ...sel };
       state.sheets.splice(i + 1, 0, copy);
       state.active = i + 1;
@@ -1610,6 +1634,582 @@
   addSheetBtn.addEventListener('mousedown', e => e.preventDefault());
   addSheetBtn.addEventListener('click', () => { addSheet(); focusGrid(); });
 
+  /* ================= グラフ ================= */
+  // グラフはシートごとに { id, type, range, by, title, x, y, w, h } で持つ。x, y, w, h はグリッド上のピクセル
+  // 描画のたびに range のセルの値を読み直すので、セルを書き換えるとグラフもすぐに変わる
+  const CHART_TYPES = ['column', 'bar', 'line', 'pie'];
+  const CHART_NAMES = { column: '縦棒', bar: '横棒', line: '折れ線', pie: '円' };
+  const CHART_W = 440, CHART_H = 280, CHART_MIN_W = 240, CHART_MIN_H = 180, MAX_CHART_TITLE = 80, PALETTE = 8;
+  const chartPop = $('#chart-pop'), chartTitleIn = $('#chart-title'), chartRangeIn = $('#chart-range'), chartHint = $('#chart-hint');
+  const chartViews = new Map();
+  let selChart = null, popChart = null, popEdit = null, chartDragging = false;
+
+  const chartById = id => activeSheet().charts.find(c => c.id === id);
+  const esc = s => String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  const f1 = n => Math.round(n * 10) / 10;
+  const swatch = i => `--c:var(--chart-${(i % PALETTE) + 1})`;
+
+  /* ---------- データの読み取り ---------- */
+  // 1行目・1列目が見出し（数値を含まない文字）なら系列名・項目名として使い、残りを数値として読む
+  function chartModel(sheet, ch) {
+    const g = parseRangeRef(ch.range);
+    if (!g) return { error: 'データの範囲が正しくありません' };
+    const H = g.r1 - g.r0 + 1, W = g.c1 - g.c0 + 1, at = [];
+    for (let i = 0; i < H; i++) {
+      const row = [];
+      for (let j = 0; j < W; j++) {
+        const k = key(g.r0 + i, g.c0 + j);
+        row.push({ v: cellValueIn(sheet, k), s: (sheet.cells[k] || {}).s || {} });
+      }
+      at.push(row);
+    }
+    const filled = x => x.v !== null && x.v !== '';
+    const isLabels = list => list.every(x => typeof x.v !== 'number') && list.some(x => typeof x.v === 'string' && x.v.trim() !== '');
+    let head, side;
+    if (H > 1 && W > 1 && !filled(at[0][0])) {
+      // 左上が空なら、1行目と1列目を見出しとみなす（2024, 2025 のような数値の見出しにも対応する）
+      head = at[0].slice(1).some(filled);
+      side = at.slice(1).some(r => filled(r[0]));
+    } else {
+      head = H > 1 && isLabels(at[0]);
+      side = W > 1 && isLabels(at.slice(head ? 1 : 0).map(r => r[0]));
+    }
+    const r0 = head ? 1 : 0, c0 = side ? 1 : 0, rows = H - r0, cols = W - c0;
+    const none = { error: 'グラフにできる数値がありません', rows, cols };
+    if (rows < 1 || cols < 1) return none;
+    const byCol = ch.by !== 'row', nS = byCol ? cols : rows, nC = byCol ? rows : cols;
+    const label = x => (x ? formatValue(x.v, x.s).text.trim() : '');
+    const cats = [], series = [];
+    for (let i = 0; i < nC; i++) cats.push(label(byCol ? side && at[r0 + i][0] : head && at[0][c0 + i]) || String(i + 1));
+    for (let s = 0; s < nS; s++) {
+      const name = label(byCol ? head && at[0][c0 + s] : side && at[r0 + s][0]), pts = [];
+      for (let i = 0; i < nC; i++) {
+        const x = byCol ? at[r0 + i][c0 + s] : at[r0 + s][c0 + i];
+        pts.push({ v: typeof x.v === 'number' ? x.v : null, s: x.s });
+      }
+      series.push({ name: name || `系列${s + 1}`, named: !!name, pts });
+    }
+    const nums = series.flatMap(s => s.pts).filter(p => p.v !== null);
+    if (!nums.length) return none;
+    // 目盛りは数値セルの表示形式がそろっているときだけそれに合わせる（割合と金額が混ざっていれば普通の数値）
+    const style = nums.every(p => (p.s.nf || '') === (nums[0].s.nf || '')) ? nums[0].s : {};
+    return { cats, series, style, rows, cols };
+  }
+
+  /* ---------- 目盛りと文字 ---------- */
+  function niceScale(lo, hi, n) {
+    if (lo === hi) { if (lo === 0) hi = 1; else if (lo > 0) lo = 0; else hi = 0; }
+    const raw = (hi - lo) / Math.max(1, n), mag = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / mag;
+    const step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * mag;
+    const min = Math.floor(lo / step + 1e-9) * step, max = Math.ceil(hi / step - 1e-9) * step, ticks = [];
+    for (let i = 0; min + i * step <= max + step * 1e-6; i++) ticks.push(Number((min + i * step).toPrecision(12)));
+    return { min, max, step, ticks };
+  }
+  // 棒グラフは常に 0 から。折れ線は、値が狭い幅に集まっているときだけ 0 を含めない
+  function domain(vals, fromZero) {
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    if (fromZero || !(lo > 0 && lo >= hi * 5 / 6)) lo = Math.min(0, lo);
+    if (fromZero || !(hi < 0 && hi <= lo * 5 / 6)) hi = Math.max(0, hi);
+    return [lo, hi];
+  }
+  const compactNum = new Intl.NumberFormat('ja-JP', { notation: 'compact', maximumFractionDigits: 2 });
+  // 目盛りの数字はセルの表示形式に合わせ、1万以上は「8.5万」のように短くする
+  function tickText(v, step, s) {
+    if (s.nf === 'percent') return grouped(v * 100, Math.min(decimalsOf(step * 100), 4)) + '%';
+    const a = Math.abs(v), body = a >= 10000 ? compactNum.format(a) : grouped(a, Math.min(decimalsOf(step), 6));
+    return (v < 0 ? '-' : '') + (s.nf === 'currency' ? '¥' : '') + body;
+  }
+  const textCtx = document.createElement('canvas').getContext('2d');
+  let fontUI = '', fontMono = '';
+  function textW(s, mono) {
+    if (!fontUI) {
+      const cs = getComputedStyle(document.documentElement);
+      fontUI = cs.getPropertyValue('--font-ui').trim() || 'sans-serif';
+      fontMono = cs.getPropertyValue('--font-mono').trim() || 'monospace';
+    }
+    textCtx.font = mono ? `10.5px ${fontMono}` : `11px ${fontUI}`;
+    return textCtx.measureText(s).width;
+  }
+  function fitText(s, max, mono) {
+    if (textW(s, mono) <= max) return s;
+    if (max < 14) return '';
+    let t = s;
+    while (t.length > 1 && textW(t + '…', mono) > max) t = t.slice(0, -1);
+    return t + '…';
+  }
+
+  /* ---------- SVG ---------- */
+  // 値の側（end）の角だけを丸めた棒
+  function barPath(x, y, w, h, end) {
+    const r = Math.min(3, w / 2, h / 2), X = x + w, Y = y + h, n = f1;
+    if (r < 0.5) return `M${n(x)},${n(y)}H${n(X)}V${n(Y)}H${n(x)}Z`;
+    if (end === 'top') return `M${n(x)},${n(Y)}V${n(y + r)}Q${n(x)},${n(y)} ${n(x + r)},${n(y)}H${n(X - r)}Q${n(X)},${n(y)} ${n(X)},${n(y + r)}V${n(Y)}Z`;
+    if (end === 'bottom') return `M${n(x)},${n(y)}H${n(X)}V${n(Y - r)}Q${n(X)},${n(Y)} ${n(X - r)},${n(Y)}H${n(x + r)}Q${n(x)},${n(Y)} ${n(x)},${n(Y - r)}Z`;
+    if (end === 'right') return `M${n(x)},${n(y)}H${n(X - r)}Q${n(X)},${n(y)} ${n(X)},${n(y + r)}V${n(Y - r)}Q${n(X)},${n(Y)} ${n(X - r)},${n(Y)}H${n(x)}Z`;
+    return `M${n(X)},${n(y)}V${n(Y)}H${n(x + r)}Q${n(x)},${n(Y)} ${n(x)},${n(Y - r)}V${n(y + r)}Q${n(x)},${n(y)} ${n(x + r)},${n(y)}Z`;
+  }
+  const numbersOf = m => m.series.flatMap(s => s.pts.map(p => p.v)).filter(v => v !== null);
+  // 縦方向の値の目盛りと横線。目盛りの文字の幅から左の余白を決める
+  function valueAxisY(m, lo, hi, w, top, bottom) {
+    const sc = niceScale(lo, hi, Math.max(2, Math.floor((bottom - top) / 40)));
+    const labels = sc.ticks.map(t => tickText(t, sc.step, m.style));
+    const left = Math.ceil(Math.max(...labels.map(t => textW(t, true)))) + 10;
+    const Y = v => bottom - ((v - sc.min) / (sc.max - sc.min)) * (bottom - top);
+    const svg = sc.ticks.map((t, i) => {
+      const y = Math.round(Y(t));
+      return `<line class="gl" x1="${left}" x2="${w}" y1="${y}" y2="${y}"/><text class="tick" x="${left - 8}" y="${y}" text-anchor="end" dominant-baseline="central">${esc(labels[i])}</text>`;
+    }).join('');
+    return { sc, Y, left, svg };
+  }
+  // 項目名は長ければ … で切り、それでも読めないほど狭いときだけ間引く
+  function catLabelsX(cats, left, band, y) {
+    const every = Math.max(1, Math.ceil((Math.min(Math.max(...cats.map(c => textW(c))), 56) + 8) / band));
+    return cats.map((c, i) => (i % every ? '' : `<text x="${f1(left + (i + 0.5) * band)}" y="${y}" text-anchor="middle">${esc(fitText(c, band * every - 6))}</text>`)).join('');
+  }
+  function columnSvg(m, w, h) {
+    const [lo, hi] = domain(numbersOf(m), true), top = 8, bottom = h - 22;
+    const { Y, left, svg } = valueAxisY(m, lo, hi, w, top, bottom);
+    const nC = m.cats.length, nS = m.series.length, band = (w - left) / nC;
+    const group = band * (nS > 1 ? 0.8 : 0.6), bw = group / nS, gap = bw > 10 ? 2 : bw > 4 ? 1 : 0, y0 = Y(0);
+    let bars = '';
+    m.series.forEach((s, si) => s.pts.forEach((p, ci) => {
+      if (p.v === null) return;
+      const x = left + ci * band + (band - group) / 2 + si * bw + gap / 2, y1 = Y(p.v);
+      bars += `<path class="bar" style="${swatch(si)}" data-s="${si}" data-i="${ci}" d="${barPath(x, Math.min(y0, y1), bw - gap, Math.abs(y1 - y0), p.v < 0 ? 'bottom' : 'top')}"/>`;
+    }));
+    const base = Math.round(y0);
+    return svg + bars + `<line class="ax" x1="${left}" x2="${w}" y1="${base}" y2="${base}"/>` + catLabelsX(m.cats, left, band, bottom + 15);
+  }
+  function barSvg(m, w, h) {
+    const [lo, hi] = domain(numbersOf(m), true), top = 0, bottom = h - 20;
+    const catW = Math.min(Math.max(...m.cats.map(c => textW(c))), w * 0.32), left = Math.ceil(catW) + 10;
+    const sc = niceScale(lo, hi, Math.max(2, Math.floor((w - left) / 76)));
+    const labels = sc.ticks.map(t => tickText(t, sc.step, m.style));
+    const right = w - Math.ceil(textW(labels[labels.length - 1], true) / 2) - 2;
+    const X = v => left + ((v - sc.min) / (sc.max - sc.min)) * (right - left);
+    let svg = sc.ticks.map((t, i) => {
+      const x = Math.round(X(t));
+      return `<line class="gl" x1="${x}" x2="${x}" y1="${top}" y2="${bottom}"/><text class="tick" x="${x}" y="${bottom + 14}" text-anchor="middle">${esc(labels[i])}</text>`;
+    }).join('');
+    const nC = m.cats.length, nS = m.series.length, band = (bottom - top) / nC;
+    const group = band * (nS > 1 ? 0.8 : 0.6), bh = group / nS, gap = bh > 10 ? 2 : bh > 4 ? 1 : 0, x0 = X(0);
+    m.series.forEach((s, si) => s.pts.forEach((p, ci) => {
+      if (p.v === null) return;
+      const y = top + ci * band + (band - group) / 2 + si * bh + gap / 2, x1 = X(p.v);
+      svg += `<path class="bar" style="${swatch(si)}" data-s="${si}" data-i="${ci}" d="${barPath(Math.min(x0, x1), y, Math.abs(x1 - x0), bh - gap, p.v < 0 ? 'left' : 'right')}"/>`;
+    }));
+    const base = Math.round(x0), every = Math.max(1, Math.ceil(14 / band));
+    svg += `<line class="ax" x1="${base}" x2="${base}" y1="${top}" y2="${bottom}"/>`;
+    m.cats.forEach((c, i) => {
+      if (i % every === 0) svg += `<text x="${left - 8}" y="${f1(top + (i + 0.5) * band)}" text-anchor="end" dominant-baseline="central">${esc(fitText(c, catW))}</text>`;
+    });
+    return svg;
+  }
+  function lineSvg(m, w, h) {
+    const [lo, hi] = domain(numbersOf(m), false), top = 8, bottom = h - 22;
+    const { sc, Y, left, svg } = valueAxisY(m, lo, hi, w, top, bottom);
+    const nC = m.cats.length, band = (w - left) / nC, X = i => left + (i + 0.5) * band;
+    const base = Y(sc.min <= 0 && sc.max >= 0 ? 0 : sc.min), hitR = f1(Math.max(4, Math.min(10, band / 2)));
+    let out = svg + `<line class="ax" x1="${left}" x2="${w}" y1="${Math.round(base)}" y2="${Math.round(base)}"/>`, dots = '', hits = '';
+    m.series.forEach((s, si) => {
+      // 空のセルのところで線を切る
+      const segs = [];
+      let cur = null;
+      s.pts.forEach((p, i) => {
+        if (p.v === null) { cur = null; return; }
+        if (!cur) segs.push(cur = []);
+        cur.push([f1(X(i)), f1(Y(p.v)), i]);
+      });
+      const st = swatch(si), xy = seg => seg.map(([x, y]) => `${x},${y}`).join('L');
+      if (m.series.length === 1) out += `<path class="area" style="${st}" d="${segs.map(seg => `M${seg[0][0]},${f1(base)}L${xy(seg)}L${seg[seg.length - 1][0]},${f1(base)}Z`).join('')}"/>`;
+      out += `<path class="ln" style="${st}" d="${segs.map(seg => 'M' + xy(seg)).join('')}"/>`;
+      for (const [x, y, i] of segs.flat()) {
+        if (band >= 12) dots += `<circle class="dot" style="${st}" cx="${x}" cy="${y}" r="3.25"/>`;
+        hits += `<circle class="hit" data-s="${si}" data-i="${i}" cx="${x}" cy="${y}" r="${hitR}"/>`;
+      }
+    });
+    return out + dots + hits + catLabelsX(m.cats, left, band, bottom + 15);
+  }
+  function donutPath(cx, cy, R, r, a0, a1) {
+    const pt = (rad, ang) => `${f1(cx + rad * Math.cos(ang))},${f1(cy + rad * Math.sin(ang))}`, oR = f1(R), iR = f1(r);
+    if (a1 - a0 >= Math.PI * 2 - 1e-6) {
+      return `M${pt(R, a0)}A${oR},${oR} 0 1 1 ${pt(R, a0 + Math.PI)}A${oR},${oR} 0 1 1 ${pt(R, a0)}Z`
+        + `M${pt(r, a0)}A${iR},${iR} 0 1 0 ${pt(r, a0 + Math.PI)}A${iR},${iR} 0 1 0 ${pt(r, a0)}Z`;
+    }
+    const large = a1 - a0 > Math.PI ? 1 : 0;
+    return `M${pt(R, a0)}A${oR},${oR} 0 ${large} 1 ${pt(R, a1)}L${pt(r, a1)}A${iR},${iR} 0 ${large} 0 ${pt(r, a0)}Z`;
+  }
+  // 円グラフ（ドーナツ型）は最初の系列の正の値だけを使い、中央に合計を出す
+  function pieSvg(m, w, h) {
+    const s = m.series[0], items = s.pts.map((p, i) => ({ v: p.v, i })).filter(x => x.v > 0);
+    if (!items.length) return '';
+    const total = items.reduce((a, x) => a + x.v, 0);
+    m.total = total;
+    const cx = w / 2, cy = h / 2, R = Math.max(12, Math.min(w, h) / 2 - 4), r = R * 0.6;
+    let a = -Math.PI / 2, out = '', labels = '';
+    for (const it of items) {
+      const da = (it.v / total) * Math.PI * 2;
+      out += `<path class="slice" style="${swatch(it.i)}" data-s="0" data-i="${it.i}" fill-rule="evenodd" d="${donutPath(cx, cy, R, r, a, a + da)}"/>`;
+      if (da > 0.32 && R - r >= 18) {
+        const mid = a + da / 2, lr = (R + r) / 2;
+        labels += `<text class="slice-label" x="${f1(cx + lr * Math.cos(mid))}" y="${f1(cy + lr * Math.sin(mid))}" text-anchor="middle" dominant-baseline="central">${Math.round((it.v / total) * 100)}%</text>`;
+      }
+      a += da;
+    }
+    const sum = formatValue(total, s.pts[items[0].i].s).text;
+    if (textW(sum, true) * 1.45 < r * 1.6) {
+      labels += `<text class="center-v" x="${f1(cx)}" y="${f1(cy + 1)}" text-anchor="middle">${esc(sum)}</text><text class="center-l" x="${f1(cx)}" y="${f1(cy + 17)}" text-anchor="middle">合計</text>`;
+    }
+    return out + labels;
+  }
+
+  /* ---------- 描画 ---------- */
+  const ICON_EDIT = '<svg viewBox="0 0 24 24"><path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg>';
+  const ICON_TRASH = '<svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>';
+  // グラフの要素は作り直さずに使い回す（作り直すとフォーカスやドラッグが途切れる）
+  function chartView(id) {
+    let v = chartViews.get(id);
+    if (v) return v;
+    const el = document.createElement('div');
+    el.className = 'chart';
+    el.dataset.id = id;
+    el.tabIndex = 0;
+    el.setAttribute('role', 'figure');
+    el.innerHTML = '<div class="chart-head"><span class="chart-title"></span><span class="chart-tools">'
+      + `<button type="button" class="chart-btn" data-act="edit" aria-label="グラフの設定" title="グラフの設定" aria-haspopup="dialog" aria-expanded="false" aria-controls="chart-pop">${ICON_EDIT}</button>`
+      + `<button type="button" class="chart-btn" data-act="delete" aria-label="グラフを削除" title="グラフを削除">${ICON_TRASH}</button>`
+      + '</span></div><div class="chart-legend"></div><div class="chart-plot"></div><div class="chart-tip" hidden></div>'
+      + '<span class="chart-resize" title="ドラッグで大きさを変更"></span>';
+    v = { el, title: el.querySelector('.chart-title'), legend: el.querySelector('.chart-legend'), plot: el.querySelector('.chart-plot'), tip: el.querySelector('.chart-tip'), model: null };
+    v.plot.addEventListener('pointermove', e => showTip(v, e));
+    v.plot.addEventListener('pointerleave', () => { v.tip.hidden = true; });
+    chartViews.set(id, v);
+    return v;
+  }
+  function drawChart(sheet, ch, v) {
+    const el = v.el;
+    el.style.left = ch.x + 'px';
+    el.style.top = ch.y + 'px';
+    el.style.width = ch.w + 'px';
+    el.style.height = ch.h + 'px';
+    el.classList.toggle('selected', selChart === ch.id);
+    el.setAttribute('aria-label', `${CHART_NAMES[ch.type]}グラフ「${ch.title || ch.range}」`);
+    v.title.textContent = ch.title || ch.range;
+    v.title.classList.toggle('placeholder', !ch.title);
+    const m = chartModel(sheet, ch);
+    m.type = ch.type;
+    v.model = m;
+    let items = [];
+    if (!m.error && ch.type === 'pie') items = m.cats.map((name, i) => ({ name, i })).filter(({ i }) => m.series[0].pts[i].v > 0);
+    else if (!m.error && m.series.length > 1) items = m.series.map((s, i) => ({ name: s.name, i }));
+    v.legend.innerHTML = items.map(({ name, i }) => `<span class="lg" title="${esc(name)}"><i style="${swatch(i)}"></i>${esc(name)}</span>`).join('');
+    v.legend.hidden = !items.length;
+    v.tip.hidden = true;
+    const w = v.plot.clientWidth, h = v.plot.clientHeight;
+    let svg = '';
+    if (!m.error && w > 40 && h > 40) {
+      svg = ch.type === 'pie' ? pieSvg(m, w, h) : ch.type === 'line' ? lineSvg(m, w, h) : ch.type === 'bar' ? barSvg(m, w, h) : columnSvg(m, w, h);
+      if (!svg) m.error = '円グラフにできる正の数値がありません';
+    }
+    v.plot.innerHTML = m.error ? `<div class="chart-empty">${esc(m.error)}</div>` : svg ? `<svg viewBox="0 0 ${w} ${h}" aria-hidden="true">${svg}</svg>` : '';
+  }
+  function renderCharts() {
+    const sheet = activeSheet(), ids = new Set(sheet.charts.map(c => c.id));
+    for (const [id, v] of chartViews) if (!ids.has(id)) { v.el.remove(); chartViews.delete(id); }
+    if (selChart && !ids.has(selChart)) selChart = null;
+    // 後ろのグラフほど手前に表示する
+    let prev = editor;
+    for (const ch of sheet.charts) {
+      const v = chartView(ch.id);
+      if (prev.nextElementSibling !== v.el) prev.after(v.el);
+      prev = v.el;
+      drawChart(sheet, ch, v);
+    }
+    if (!chartPop.hidden) { const ch = chartById(popChart); if (ch) fillChartPop(ch); else closePopovers(); }
+  }
+  function showTip(v, e) {
+    const hit = !chartDragging && e.target.closest && e.target.closest('[data-i]'), m = v.model;
+    if (!hit || !m || m.error) { v.tip.hidden = true; return; }
+    const s = m.series[+hit.dataset.s], i = +hit.dataset.i, p = s.pts[i];
+    let val = formatValue(p.v, p.s).text;
+    if (m.type === 'pie' && m.total) val += `（${statFmt.format((p.v / m.total) * 100)}%）`;
+    const name = m.type === 'pie' || m.series.length === 1 ? m.cats[i] : `${m.cats[i]} · ${s.name}`;
+    v.tip.innerHTML = `<span>${esc(name)}</span><b>${esc(val)}</b>`;
+    v.tip.hidden = false;
+    const r = v.el.getBoundingClientRect(), tw = v.tip.offsetWidth, th = v.tip.offsetHeight;
+    let x = e.clientX - r.left + 14, y = e.clientY - r.top + 14;
+    if (x + tw > r.width - 4) x = e.clientX - r.left - tw - 10;
+    if (y + th > r.height - 4) y = e.clientY - r.top - th - 10;
+    v.tip.style.left = Math.max(4, x) + 'px';
+    v.tip.style.top = Math.max(4, y) + 'px';
+  }
+
+  /* ---------- 選択と履歴 ---------- */
+  function markSelected() { for (const [id, v] of chartViews) v.el.classList.toggle('selected', id === selChart); }
+  function selectChart(id) {
+    selChart = id;
+    markSelected();
+    const v = chartViews.get(id);
+    if (v && document.activeElement !== v.el) v.el.focus({ preventScroll: true });
+  }
+  function deselectChart() {
+    if (!selChart) return;
+    selChart = null;
+    markSelected();
+  }
+  function ensureChartVisible(ch) {
+    const top = colHeads[0].offsetHeight, W = gridWrap.clientWidth, H = gridWrap.clientHeight;
+    if (ch.x - HEADER_W < gridWrap.scrollLeft) gridWrap.scrollLeft = ch.x - HEADER_W - 8;
+    else if (ch.x + ch.w > gridWrap.scrollLeft + W) gridWrap.scrollLeft = Math.min(ch.x - HEADER_W - 8, ch.x + ch.w - W + 8);
+    if (ch.y - top < gridWrap.scrollTop) gridWrap.scrollTop = ch.y - top - 8;
+    else if (ch.y + ch.h > gridWrap.scrollTop + H) gridWrap.scrollTop = Math.min(ch.y - top - 8, ch.y + ch.h - H + 8);
+  }
+  // グラフ一覧の前後を1つの履歴として記録する
+  function recordCharts(sheet, before) {
+    if (JSON.stringify(before) === JSON.stringify(sheet.charts)) return false;
+    return applyChanges([], { charts: { sheet, before, after: clone(sheet.charts) } });
+  }
+  function changeCharts(sheet, mutate) {
+    const before = clone(sheet.charts);
+    mutate();
+    return recordCharts(sheet, before);
+  }
+  // from から to への変更で、追加または変更されたグラフ（削除だけなら null）
+  function changedChartId(from, to) {
+    const old = new Map(from.map(c => [c.id, JSON.stringify(c)]));
+    const hit = to.find(c => old.get(c.id) !== JSON.stringify(c));
+    return hit ? hit.id : null;
+  }
+  function deleteChart(id) {
+    const sheet = activeSheet(), i = sheet.charts.findIndex(c => c.id === id);
+    if (i < 0) return;
+    closePopovers();
+    changeCharts(sheet, () => { sheet.charts.splice(i, 1); });
+    focusGrid();
+    toast('グラフを削除しました', { label: '元に戻す', run: undo });
+  }
+
+  /* ---------- 作成 ---------- */
+  const filledIn = (sheet, r, c) => { const cell = sheet.cells[key(r, c)]; return !!cell && cell.v !== ''; };
+  // 1つのセルだけ選んでいるときは、空の行・列で区切られたまわりの表全体を使う
+  function currentRegion(sheet, r, c) {
+    const any = (ra, rb, ca, cb) => {
+      for (let y = Math.max(0, ra); y <= Math.min(ROWS - 1, rb); y++) for (let x = Math.max(0, ca); x <= Math.min(COLS - 1, cb); x++) if (filledIn(sheet, y, x)) return true;
+      return false;
+    };
+    let r0 = r, r1 = r, c0 = c, c1 = c;
+    for (let grew = true; grew;) {
+      grew = false;
+      if (r0 > 0 && any(r0 - 1, r0 - 1, c0 - 1, c1 + 1)) { r0--; grew = true; }
+      if (r1 < ROWS - 1 && any(r1 + 1, r1 + 1, c0 - 1, c1 + 1)) { r1++; grew = true; }
+      if (c0 > 0 && any(r0 - 1, r1 + 1, c0 - 1, c0 - 1)) { c0--; grew = true; }
+      if (c1 < COLS - 1 && any(r0 - 1, r1 + 1, c1 + 1, c1 + 1)) { c1++; grew = true; }
+    }
+    // 表の上のタイトル行（左端のセルだけが埋まった行）は外す
+    const count = y => { let n = 0; for (let x = c0; x <= c1; x++) if (filledIn(sheet, y, x)) n++; return n; };
+    while (r1 - r0 >= 2 && c1 > c0 && count(r0) === 1 && filledIn(sheet, r0, c0)) r0++;
+    return { r0, r1, c0, c1 };
+  }
+  // 範囲のまわりの空の行・列を除く。何も入っていなければ null
+  function trimRange(sheet, g) {
+    let r0 = ROWS, r1 = -1, c0 = COLS, c1 = -1;
+    for (const k in sheet.cells) {
+      const p = parseKey(k);
+      if (!p || sheet.cells[k].v === '' || p.r < g.r0 || p.r > g.r1 || p.c < g.c0 || p.c > g.c1) continue;
+      r0 = Math.min(r0, p.r); r1 = Math.max(r1, p.r); c0 = Math.min(c0, p.c); c1 = Math.max(c1, p.c);
+    }
+    return r1 < 0 ? null : { r0, r1, c0, c1 };
+  }
+  // 範囲の右、入らなければ下、それも無理なら画面の中央に置く（いつも見えている場所に出す）
+  function placeChart(g, w, h) {
+    const a = tdEls[g.r0][g.c0], b = tdEls[g.r1][g.c1], top = colHeads[0].offsetHeight;
+    const L = gridWrap.scrollLeft + HEADER_W + 12, R = gridWrap.scrollLeft + gridWrap.clientWidth - 12;
+    const T = gridWrap.scrollTop + top + 12, B = gridWrap.scrollTop + gridWrap.clientHeight - 12;
+    const right = b.offsetLeft + b.offsetWidth + 24, below = b.offsetTop + b.offsetHeight + 16;
+    let x, y;
+    if (right >= L && right + w <= R) { x = right; y = clamp(a.offsetTop, T, Math.max(T, B - h)); }
+    else if (below >= T && below + h <= B) { x = clamp(a.offsetLeft, L, Math.max(L, R - w)); y = below; }
+    else { x = Math.max(L, Math.round((L + R - w) / 2)); y = Math.max(T, Math.round((T + B - h) / 2)); }
+    return { x: clamp(x, HEADER_W, table.offsetWidth - w), y: clamp(y, top, table.offsetHeight - h) };
+  }
+  function insertChart() {
+    commitAll();
+    closePopovers();
+    const sheet = activeSheet();
+    let g = range();
+    if (g.r0 === g.r1 && g.c0 === g.c1) g = currentRegion(sheet, g.r0, g.c0);
+    g = trimRange(sheet, g);
+    const draft = g && { type: 'column', range: rangeText(g), by: 'col' };
+    let m = draft && chartModel(sheet, draft);
+    if (!m || m.error) {
+      toast('グラフにできる数値が見つかりません。数値の入った範囲を選んでから押してください');
+      focusGrid();
+      return;
+    }
+    // 項目より系列が多くなる向きは避ける（行が多ければ列ごと、列が多ければ行ごとに系列を作る）
+    if (m.rows < m.cols) { draft.by = 'row'; m = chartModel(sheet, draft); }
+    const w = clamp(gridWrap.clientWidth - HEADER_W - 40, CHART_MIN_W, CHART_W);
+    const h = clamp(gridWrap.clientHeight - colHeads[0].offsetHeight - 40, CHART_MIN_H, CHART_H);
+    const title = m.series.length === 1 && m.series[0].named ? m.series[0].name.slice(0, MAX_CHART_TITLE) : '';
+    const ch = { id: newChartId(), ...draft, title, ...placeChart(g, w, h), w, h };
+    changeCharts(sheet, () => { sheet.charts.push(ch); });
+    ensureChartVisible(ch);
+    selectChart(ch.id);
+  }
+  $('#btn-chart').addEventListener('click', insertChart);
+
+  /* ---------- マウス・キーボード ---------- */
+  gridInner.addEventListener('pointerdown', e => {
+    const el = e.target.closest && e.target.closest('.chart');
+    const ch = el && chartById(el.dataset.id);
+    if (!ch) return;
+    commitAll();
+    if (e.target.closest('.chart-btn')) return;
+    const touch = e.pointerType === 'touch', was = selChart === ch.id;
+    if (!touch) e.preventDefault();
+    selectChart(ch.id);
+    // タッチでは、選んでいないグラフの上からでもスクロールできるよう、1回目は選ぶだけにする
+    if (e.button !== 0 || (touch && !was)) return;
+    const sheet = activeSheet(), v = chartViews.get(ch.id), before = clone(sheet.charts);
+    const resize = !!e.target.closest('.chart-resize'), sx = e.clientX, sy = e.clientY, start = { x: ch.x, y: ch.y, w: ch.w, h: ch.h };
+    const maxW = table.offsetWidth, maxH = table.offsetHeight, top = colHeads[0].offsetHeight;
+    let moved = false;
+    el.setPointerCapture(e.pointerId);
+    const onMove = ev => {
+      const dx = ev.clientX - sx, dy = ev.clientY - sy;
+      if (!moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
+      if (!moved) { moved = chartDragging = true; v.tip.hidden = true; closePopovers(); el.classList.add(resize ? 'resizing' : 'dragging'); }
+      if (resize) {
+        ch.w = clamp(Math.round(start.w + dx), CHART_MIN_W, Math.max(CHART_MIN_W, maxW - ch.x));
+        ch.h = clamp(Math.round(start.h + dy), CHART_MIN_H, Math.max(CHART_MIN_H, maxH - ch.y));
+        drawChart(sheet, ch, v);
+      } else {
+        ch.x = clamp(Math.round(start.x + dx), HEADER_W, Math.max(HEADER_W, maxW - ch.w));
+        ch.y = clamp(Math.round(start.y + dy), top, Math.max(top, maxH - ch.h));
+        el.style.left = ch.x + 'px';
+        el.style.top = ch.y + 'px';
+      }
+    };
+    const onUp = () => {
+      el.removeEventListener('pointermove', onMove);
+      el.removeEventListener('pointerup', onUp);
+      el.removeEventListener('pointercancel', onUp);
+      el.classList.remove('dragging', 'resizing');
+      chartDragging = false;
+      if (moved) recordCharts(sheet, before);
+    };
+    el.addEventListener('pointermove', onMove);
+    el.addEventListener('pointerup', onUp);
+    el.addEventListener('pointercancel', onUp);
+  });
+  gridInner.addEventListener('click', e => {
+    const b = e.target.closest && e.target.closest('.chart-btn');
+    if (!b) return;
+    const id = b.closest('.chart').dataset.id;
+    if (b.dataset.act === 'delete') deleteChart(id);
+    else if (openPop && openPop.pop === chartPop && popChart === id) { closePopovers(); selectChart(id); }
+    else openChartPop(id, false);
+  });
+  gridInner.addEventListener('dblclick', e => {
+    const el = e.target.closest && e.target.closest('.chart');
+    if (el && !e.target.closest('.chart-btn, .chart-resize')) openChartPop(el.dataset.id, true);
+  });
+  gridInner.addEventListener('keydown', e => {
+    const el = e.target;
+    if (!el.classList || !el.classList.contains('chart')) return;
+    const id = el.dataset.id, k = e.key, lk = k.toLowerCase(), mod = e.ctrlKey || e.metaKey;
+    if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); deleteChart(id); }
+    else if (k === 'Escape') { e.preventDefault(); if (openPop) closePopovers(); else focusGrid(); }
+    else if (k === 'Enter' || k === 'F2') { e.preventDefault(); openChartPop(id, true); }
+    else if (mod && lk === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
+    else if (mod && (lk === 'y' || (lk === 'z' && e.shiftKey))) { e.preventDefault(); redo(); }
+  });
+  // Tab などでグラフの外にフォーカスが移ったら選択を外す
+  gridInner.addEventListener('focusout', e => {
+    const to = e.relatedTarget;
+    if (selChart && e.target.classList && e.target.classList.contains('chart') && to && !(to.closest && to.closest('.chart, #chart-pop'))) deselectChart();
+  });
+
+  /* ---------- 設定 ---------- */
+  function openChartPop(id, focusFirst) {
+    const ch = chartById(id), v = chartViews.get(id);
+    if (!ch || !v) return;
+    selectChart(id);
+    popChart = id;
+    fillChartPop(ch);
+    openPopover(chartPop, v.el.querySelector('[data-act="edit"]'));
+    // 変更がそのまま見えるよう、入るならグラフの右か左に並べて出す
+    const r = v.el.getBoundingClientRect(), pw = chartPop.offsetWidth, ph = chartPop.offsetHeight;
+    const left = r.right + 12 + pw <= window.innerWidth - 16 ? r.right + 12 : r.left - 12 - pw >= 16 ? r.left - 12 - pw : null;
+    if (left !== null) {
+      chartPop.style.left = left + 'px';
+      chartPop.style.top = clamp(r.top, 16, Math.max(16, window.innerHeight - ph - 16)) + 'px';
+    }
+    if (focusFirst && !coarse) { chartTitleIn.focus(); chartTitleIn.select(); }
+  }
+  function fillChartPop(ch) {
+    chartPop.querySelectorAll('[data-type]').forEach(b => b.setAttribute('aria-checked', String(b.dataset.type === ch.type)));
+    chartPop.querySelectorAll('[data-by]').forEach(b => b.setAttribute('aria-checked', String(b.dataset.by === ch.by)));
+    if (document.activeElement !== chartTitleIn) chartTitleIn.value = ch.title;
+    if (document.activeElement !== chartRangeIn) chartRangeIn.value = ch.range;
+    const v = chartViews.get(ch.id), m = v && v.model;
+    const multi = ch.type === 'pie' && m && !m.error && m.series.length > 1;
+    chartHint.hidden = !multi;
+    if (multi) chartHint.textContent = `円グラフには最初の系列「${m.series[0].name}」だけを使います`;
+  }
+  chartPop.addEventListener('click', e => {
+    const b = e.target.closest('button'), sheet = activeSheet(), ch = chartById(popChart);
+    if (!b || !ch) return;
+    if (b.dataset.type && b.dataset.type !== ch.type) changeCharts(sheet, () => { ch.type = b.dataset.type; });
+    else if (b.dataset.by && b.dataset.by !== ch.by) changeCharts(sheet, () => { ch.by = b.dataset.by; });
+    else if (b.id === 'chart-delete') deleteChart(ch.id);
+  });
+  // タイトルと範囲は、入力を始めたときのグラフ一覧を覚えておき、確定したときに1つの履歴にする
+  chartPop.addEventListener('focusin', e => {
+    if (e.target.tagName !== 'INPUT') return;
+    const sheet = activeSheet();
+    popEdit = { sheet, id: popChart, before: clone(sheet.charts) };
+  });
+  const editingChart = () => popEdit && popEdit.sheet.charts.find(c => c.id === popEdit.id);
+  function commitPopEdit(mutate) {
+    const ch = editingChart();
+    if (!ch) return;
+    mutate(ch);
+    recordCharts(popEdit.sheet, popEdit.before);
+    popEdit.before = clone(popEdit.sheet.charts);
+  }
+  // 範囲が正しくなければ元に戻して false を返す
+  function applyRangeInput() {
+    const ch = editingChart();
+    if (!ch) return true;
+    const g = parseRangeRef(chartRangeIn.value);
+    if (!g) {
+      toast(`「${chartRangeIn.value}」は範囲として使えません。A3:D9 のように入力してください`);
+      chartRangeIn.value = ch.range;
+      return false;
+    }
+    commitPopEdit(c => { c.range = rangeText(g); });
+    return true;
+  }
+  chartTitleIn.addEventListener('input', () => {
+    // 入力中もグラフのタイトルを書き換えて見せる（履歴に残すのは確定したとき）
+    const ch = editingChart();
+    if (!ch || popEdit.sheet !== activeSheet()) return;
+    ch.title = chartTitleIn.value;
+    drawChart(popEdit.sheet, ch, chartView(ch.id));
+  });
+  chartTitleIn.addEventListener('change', () => commitPopEdit(c => { c.title = chartTitleIn.value.trim(); }));
+  chartRangeIn.addEventListener('change', applyRangeInput);
+  [chartTitleIn, chartRangeIn].forEach(input => input.addEventListener('keydown', e => {
+    if (e.isComposing || e.keyCode === 229 || e.key !== 'Enter') return;
+    e.preventDefault();
+    if (input === chartRangeIn && !applyRangeInput()) { input.select(); return; }
+    if (input === chartTitleIn) commitPopEdit(c => { c.title = chartTitleIn.value.trim(); });
+    const id = popChart;
+    closePopovers();
+    selectChart(id);
+  }));
+
   /* ================= ブック・CSV ================= */
   $('#btn-new').addEventListener('click', () => {
     changeSheets(() => {
@@ -1738,7 +2338,7 @@
         title: state.title,
         active: state.active,
         sample: state.sample,
-        sheets: state.sheets.map(s => ({ id: s.id, name: s.name, cells: s.cells, colW: s.colW })),
+        sheets: state.sheets.map(s => ({ id: s.id, name: s.name, cells: s.cells, colW: s.colW, charts: s.charts })),
       }));
       setSaveState('saved');
     } catch (_) {
@@ -1759,16 +2359,39 @@
   const readColW = src => (Array.isArray(src) && src.length === COLS && src.every(w => typeof w === 'number')
     ? src.map(w => clamp(w, MIN_W, MAX_W))
     : Array(COLS).fill(DEFAULT_W));
+  function readCharts(src) {
+    const out = [];
+    if (!Array.isArray(src)) return out;
+    const int = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : d);
+    for (const c of src.slice(0, 50)) {
+      const g = c && typeof c === 'object' && CHART_TYPES.includes(c.type) && parseRangeRef(c.range);
+      if (!g) continue;
+      out.push({
+        id: typeof c.id === 'string' && /^[\w-]{1,40}$/.test(c.id) && !out.some(x => x.id === c.id) ? c.id : newChartId(),
+        type: c.type,
+        range: rangeText(g),
+        by: c.by === 'row' ? 'row' : 'col',
+        title: typeof c.title === 'string' ? c.title.slice(0, MAX_CHART_TITLE) : '',
+        x: Math.max(HEADER_W, int(c.x, HEADER_W + 24)),
+        y: Math.max(0, int(c.y, 40)),
+        w: clamp(int(c.w, CHART_W), CHART_MIN_W, 2000),
+        h: clamp(int(c.h, CHART_H), CHART_MIN_H, 2000),
+      });
+    }
+    return out;
+  }
   function load() {
     try {
       const raw = localStorage.getItem(STORE_KEY);
       if (raw) {
         const d = JSON.parse(raw);
+        // 手を付けていないサンプルなら、保存されたものではなく最新のサンプルを出す
+        if (d && d.sample) return null;
         if (d && Array.isArray(d.sheets) && d.sheets.length) {
           const sheets = [];
           for (const s of d.sheets) {
             if (!s || typeof s !== 'object') continue;
-            const sheet = makeSheet('', readCells(s.cells), readColW(s.colW));
+            const sheet = makeSheet('', readCells(s.cells), readColW(s.colW), readCharts(s.charts));
             if (typeof s.id === 'string' && /^[\w-]{1,40}$/.test(s.id) && !sheets.some(x => x.id === s.id)) sheet.id = s.id;
             const name = typeof s.name === 'string' ? s.name.trim().slice(0, MAX_SHEET_NAME) : '';
             const ok = name && !/['!\[\]*?/\\:]/.test(name) && !sheets.some(x => normName(x.name) === normName(name));
@@ -1813,7 +2436,13 @@
 
   /* ================= グローバル ================= */
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && openPop) { closePopovers(); focusGrid(); return; }
+    if (e.key === 'Escape' && openPop) {
+      // グラフの設定を閉じたときは、そのグラフを選んだままにする
+      const back = openPop.pop === chartPop && chartById(popChart) ? popChart : null;
+      closePopovers();
+      if (back) selectChart(back); else focusGrid();
+      return;
+    }
     if (document.activeElement === document.body && !e.isComposing) { focusGrid(); onGridKey(e); }
   });
   window.addEventListener('resize', () => { renderSelection(); closePopovers(); });
@@ -1838,5 +2467,6 @@
   renderTabs();
   renderChrome();
   focusGrid();
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => renderSelection());
+  // Web フォントが届いたら、文字の幅が変わるので選択枠とグラフを置き直す
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { renderSelection(); renderCharts(); });
 })();
