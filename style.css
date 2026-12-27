@@ -28,6 +28,7 @@
   --chart-1: #1d7a56; --chart-2: #2f68c9; --chart-3: #d08a1e; --chart-4: #c4553a;
   --chart-5: #7b5cc4; --chart-6: #2b97a8; --chart-7: #a04f86; --chart-8: #6b7a71;
   --on-chart: #ffffff;
+  --rule: #3a4740;
 
   --font-ui: "IBM Plex Sans", "IBM Plex Sans JP", "Hiragino Sans", "Yu Gothic UI", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
@@ -51,6 +52,7 @@
     --chart-1: #4fc497; --chart-2: #7ea8ff; --chart-3: #f0b04f; --chart-4: #ff8d6b;
     --chart-5: #a98bff; --chart-6: #5cc8d8; --chart-7: #e07dbf; --chart-8: #9aa89f;
     --on-chart: #07110c;
+    --rule: #aebbb4;
     color-scheme: dark;
   }
 }
@@ -68,6 +70,7 @@
   --chart-1: #4fc497; --chart-2: #7ea8ff; --chart-3: #f0b04f; --chart-4: #ff8d6b;
   --chart-5: #a98bff; --chart-6: #5cc8d8; --chart-7: #e07dbf; --chart-8: #9aa89f;
   --on-chart: #07110c;
+  --rule: #aebbb4;
   color-scheme: dark;
 }
 
@@ -476,6 +479,23 @@ kbd {
   background: var(--surface-2); color: var(--fg);
 }
 .fn-list { display: flex; flex-wrap: wrap; gap: 5px; }
+.border-pop { width: min(256px, calc(100vw - 32px)); display: grid; gap: 12px; }
+.border-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
+.border-grid button {
+  height: 36px;
+  display: grid; place-items: center;
+  border: 0; border-radius: 7px;
+  background: transparent; color: var(--fg);
+  cursor: pointer;
+}
+.border-grid button:hover { background: var(--surface-3); }
+.border-grid svg { width: 20px; height: 20px; fill: none; stroke-linecap: square; }
+.border-grid .off { stroke: var(--fg-faint); stroke-width: 1; stroke-dasharray: 1 2; stroke-linecap: butt; }
+.border-grid .on { stroke: currentColor; stroke-width: 2; }
+.seg.bstyles svg { width: 26px; height: 10px; }
+.bstyles .w1 { stroke-width: 1.3; }
+.bstyles .w3 { stroke-width: 3.2; stroke-linecap: butt; }
+.bstyles .dash { stroke-width: 1.5; stroke-dasharray: 3 2.5; stroke-linecap: butt; }
 .chart-pop { width: min(320px, calc(100vw - 32px)); display: grid; gap: 14px; padding: 14px; }
 .field { display: grid; gap: 6px; }
 .field-label { font-size: 12px; font-weight: 600; color: var(--fg-muted); }

@@ -74,6 +74,9 @@
         <svg class="fill-icon" viewBox="0 0 24 24"><path d="m19 11-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2c.8.8 2 .8 2.8 0L19 11Z"/><path d="m5 2 5 5"/><path d="M2 13h15"/><path d="M22 20a2 2 0 1 1-4 0c0-1.6 1.7-2.4 2-4 .3 1.6 2 2.4 2 4Z"/></svg>
         <span id="fill-bar" class="fill-bar"></span>
       </button>
+      <button id="btn-border" class="tb" type="button" aria-label="罫線" aria-expanded="false" aria-controls="border-pop" title="罫線">
+        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18M12 3v18"/></svg>
+      </button>
       <button id="btn-clear-fmt" class="tb" type="button" aria-label="書式をクリア" title="書式をクリア"><svg viewBox="0 0 24 24"><path d="M4 7V4h16v3"/><path d="M5 20h6"/><path d="M13 4 8 20"/><path d="m15 15 5 5"/><path d="m20 15-5 5"/></svg></button>
     </div>
     <span class="tb-sep"></span>
@@ -128,6 +131,30 @@
     <button class="swatch" type="button" data-fill="yellow" aria-label="黄" title="黄" style="background: var(--fill-yellow)"></button>
     <button class="swatch" type="button" data-fill="red" aria-label="赤" title="赤" style="background: var(--fill-red)"></button>
     <button class="swatch" type="button" data-fill="blue" aria-label="青" title="青" style="background: var(--fill-blue)"></button>
+  </div>
+</div>
+
+<div id="border-pop" class="popover border-pop" role="dialog" aria-label="罫線" hidden>
+  <div class="border-grid">
+    <button type="button" data-border="all" aria-label="すべての罫線" title="すべての罫線"></button>
+    <button type="button" data-border="inner" aria-label="内側の罫線" title="内側の罫線"></button>
+    <button type="button" data-border="horizontal" aria-label="内側の横線" title="内側の横線"></button>
+    <button type="button" data-border="vertical" aria-label="内側の縦線" title="内側の縦線"></button>
+    <button type="button" data-border="outer" aria-label="外枠" title="外枠"></button>
+    <button type="button" data-border="top" aria-label="上罫線" title="上罫線"></button>
+    <button type="button" data-border="bottom" aria-label="下罫線" title="下罫線"></button>
+    <button type="button" data-border="left" aria-label="左罫線" title="左罫線"></button>
+    <button type="button" data-border="right" aria-label="右罫線" title="右罫線"></button>
+    <button type="button" data-border="none" aria-label="枠なし" title="枠なし（まわりの線も消します）"></button>
+  </div>
+  <div class="field">
+    <span class="field-label" id="border-style-label">線の種類</span>
+    <div class="seg bstyles" role="radiogroup" aria-labelledby="border-style-label">
+      <button type="button" role="radio" data-bstyle="thin" aria-checked="true"><svg viewBox="0 0 28 10"><path class="w1" d="M2 5h24"/></svg>細線</button>
+      <button type="button" role="radio" data-bstyle="thick" aria-checked="false"><svg viewBox="0 0 28 10"><path class="w3" d="M2 5h24"/></svg>太線</button>
+      <button type="button" role="radio" data-bstyle="dashed" aria-checked="false"><svg viewBox="0 0 28 10"><path class="dash" d="M2 5h24"/></svg>破線</button>
+      <button type="button" role="radio" data-bstyle="double" aria-checked="false"><svg viewBox="0 0 28 10"><path class="w1" d="M2 3h24M2 7h24"/></svg>二重線</button>
+    </div>
   </div>
 </div>
 

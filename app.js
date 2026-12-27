@@ -593,6 +593,12 @@
     ['B', 'C', 'D', 'E'].forEach(c => put(c + 15, `=IF(${c}14>=$B$17,"達成","要見直し")`, { al: 'right' }));
     put('A17', '目標貯蓄率');
     put('B17', 0.35, { nf: 'percent', dec: 0 });
+    // 罫線: 見出しの下に細線、支出合計の上に細線・下に二重線
+    for (let c = 0; c < 7; c++) {
+      cells[colName(c) + 3].s.bb = 'thin';
+      cells[colName(c) + 10].s.bt = 'thin';
+      cells[colName(c) + 10].s.bb = 'double';
+    }
     const colW = Array(COLS).fill(DEFAULT_W);
     colW[0] = 132; colW[4] = 112; colW[6] = 84;
     const ledger = makeSheet('家計簿', cells, colW);
@@ -689,7 +695,56 @@
       next.add(k);
     }
     shown = next;
+    renderBorders();
     renderCharts();
+  }
+
+  // 罫線: 各セルの s.bt / s.bb / s.bl / s.br に線の種類を持つ。隣り合うセルの間の線は、重いほうを表示する
+  // 線は目盛り線（セルの右・下の境界線）の色と種類を差し替えて描き、太線・二重線はその内側に影を重ねる（大きさは変わらない）
+  const BORDER_STYLES = ['thin', 'dashed', 'thick', 'double'];
+  const SIDE_MIRROR = { bt: [-1, 0, 'bb'], bb: [1, 0, 'bt'], bl: [0, -1, 'br'], br: [0, 1, 'bl'] };
+  let bordered = new Set();
+  function renderBorders() {
+    // 線を描くセルごとに { r: 右, b: 下, t: 上（1行目だけ）, l: 左（A列だけ） } を集める
+    const edges = new Map();
+    const put = (r, c, side, style) => {
+      const k = key(r, c);
+      let e = edges.get(k);
+      if (!e) edges.set(k, (e = {}));
+      if (!e[side] || BORDER_STYLES.indexOf(style) > BORDER_STYLES.indexOf(e[side])) e[side] = style;
+    };
+    for (const [k, cell] of Object.entries(state.cells)) {
+      const s = cell.s, p = parseKey(k);
+      if (!s || !p || !inBounds(p.r, p.c)) continue;
+      if (BORDER_STYLES.includes(s.bt)) { if (p.r > 0) put(p.r - 1, p.c, 'b', s.bt); else put(p.r, p.c, 't', s.bt); }
+      if (BORDER_STYLES.includes(s.bb)) put(p.r, p.c, 'b', s.bb);
+      if (BORDER_STYLES.includes(s.bl)) { if (p.c > 0) put(p.r, p.c - 1, 'r', s.bl); else put(p.r, p.c, 'l', s.bl); }
+      if (BORDER_STYLES.includes(s.br)) put(p.r, p.c, 'r', s.br);
+    }
+    for (const k of bordered) {
+      if (edges.has(k)) continue;
+      const p = parseKey(k), td = tdEls[p.r][p.c];
+      td.style.borderRight = td.style.borderBottom = td.style.boxShadow = '';
+    }
+    const ink = 'var(--rule)';
+    for (const [k, e] of edges) {
+      const p = parseKey(k), td = tdEls[p.r][p.c], fill = ((state.cells[k] || {}).s || {}).fill;
+      const bg = FILLS.has(fill) ? `var(--fill-${fill})` : 'var(--surface)';
+      const line = st => (st ? `1px ${st === 'dashed' ? 'dashed' : 'solid'} ${ink}` : '');
+      // (x, y) は線からセルの内側へ向かう向き。太線は1本、二重線は「すき間 + 線」を内側に足す
+      const inner = (st, x, y, from) => {
+        const at = n => `inset ${x * n}px ${y * n}px 0 0`;
+        if (st === 'thick') return [`${at(from + 1)} ${ink}`];
+        if (st === 'double') return [`${at(from + 1)} ${bg}`, `${at(from + 2)} ${ink}`];
+        return [];
+      };
+      // 1行目の上・A列の左は境界線がないので、線そのものも影で描く（破線は細線で代用）
+      const outer = (st, x, y) => (st ? [`inset ${x}px ${y}px 0 0 ${ink}`, ...inner(st, x, y, 1)] : []);
+      td.style.borderRight = line(e.r);
+      td.style.borderBottom = line(e.b);
+      td.style.boxShadow = [...inner(e.r, -1, 0, 0), ...inner(e.b, 0, -1, 0), ...outer(e.t, 0, 1), ...outer(e.l, 1, 0)].join(', ');
+    }
+    bordered = new Set(edges.keys());
   }
 
   function placeBox(el, r0, c0, r1, c1) {
@@ -914,6 +969,37 @@
       mutate(s);
       changes.push({ k, after: { v: cur ? cur.v : '', s } });
     });
+    applyChanges(changes);
+  }
+  // pos: all / inner / horizontal / vertical / outer / top / bottom / left / right / none
+  function applyBorders(pos, style) {
+    const { r0, r1, c0, c1 } = range();
+    const ups = new Map();
+    const set = (r, c, side, v) => { if (inBounds(r, c)) { const k = key(r, c); ups.set(k, { ...ups.get(k), [side]: v }); } };
+    // 範囲の外周の線を変えるときは、外側の隣のセルが持つ向かい合う線を消して、新しい線が見えるようにする
+    const edge = (r, c, side, v) => {
+      set(r, c, side, v);
+      const [dr, dc, opp] = SIDE_MIRROR[side], nr = r + dr, nc = c + dc;
+      if (nr < r0 || nr > r1 || nc < c0 || nc > c1) set(nr, nc, opp, undefined);
+    };
+    const inner = pos === 'inner', all = pos === 'all', outer = pos === 'outer';
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+      const want = {
+        bt: all || ((outer || pos === 'top') && r === r0) || ((inner || pos === 'horizontal') && r > r0),
+        bb: all || ((outer || pos === 'bottom') && r === r1) || ((inner || pos === 'horizontal') && r < r1),
+        bl: all || ((outer || pos === 'left') && c === c0) || ((inner || pos === 'vertical') && c > c0),
+        br: all || ((outer || pos === 'right') && c === c1) || ((inner || pos === 'vertical') && c < c1),
+      };
+      for (const side of Object.keys(want)) {
+        if (pos === 'none') edge(r, c, side, undefined);
+        else if (want[side]) edge(r, c, side, style);
+      }
+    }
+    const changes = [];
+    for (const [k, up] of ups) {
+      const cur = state.cells[k];
+      changes.push({ k, after: { v: cur ? cur.v : '', s: { ...((cur && cur.s) || {}), ...up } } });
+    }
     applyChanges(changes);
   }
   function toggleStyle(prop) { const on = !activeStyle()[prop]; applyStyle(s => { s[prop] = on || undefined; }); }
@@ -1407,6 +1493,31 @@
     closePopovers();
     focusGrid();
   });
+  // 罫線: 位置を押すと、選んでいる線の種類で選択範囲に引く
+  const borderPop = $('#border-pop'), btnBorder = $('#btn-border');
+  let borderStyle = 'thin';
+  const BORDER_SEGS = { T: 'M4 4h16', B: 'M4 20h16', L: 'M4 4v16', R: 'M20 4v16', H: 'M4 12h16', V: 'M12 4v16' };
+  const BORDER_ICONS = { all: 'TBLRHV', inner: 'HV', horizontal: 'H', vertical: 'V', outer: 'TBLR', top: 'T', bottom: 'B', left: 'L', right: 'R', none: '' };
+  borderPop.querySelectorAll('[data-border]').forEach(b => {
+    const on = BORDER_ICONS[b.dataset.border], segs = Object.entries(BORDER_SEGS);
+    const paths = [...segs.filter(([s]) => !on.includes(s)), ...segs.filter(([s]) => on.includes(s))]
+      .map(([s, d]) => `<path class="${on.includes(s) ? 'on' : 'off'}" d="${d}"/>`).join('');
+    b.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>`;
+  });
+  const syncBorderPop = () => borderPop.querySelectorAll('[data-bstyle]').forEach(b => b.setAttribute('aria-checked', String(b.dataset.bstyle === borderStyle)));
+  syncBorderPop();
+  btnBorder.addEventListener('click', () => { commitAll(); togglePopover(borderPop, btnBorder); });
+  borderPop.addEventListener('mousedown', e => e.preventDefault());
+  borderPop.addEventListener('click', e => {
+    const st = e.target.closest('[data-bstyle]');
+    if (st) { borderStyle = st.dataset.bstyle; syncBorderPop(); return; }
+    const b = e.target.closest('[data-border]');
+    if (!b) return;
+    applyBorders(b.dataset.border, borderStyle);
+    closePopovers();
+    focusGrid();
+  });
+
   $('#btn-help').addEventListener('click', () => togglePopover(helpPop, $('#btn-help')));
 
   /* ---------- トースト ---------- */
