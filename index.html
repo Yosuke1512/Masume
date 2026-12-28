@@ -86,6 +86,10 @@
         <svg viewBox="0 0 24 24"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>
         <span class="tb-label">グラフ</span>
       </button>
+      <button id="btn-check" class="tb tb-wide" type="button" aria-label="検算ルール" aria-expanded="false" aria-controls="check-pop" title="合計や入力値が正しいかを自動で確かめるルール">
+        <svg viewBox="0 0 24 24"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>
+        <span class="tb-label">検算</span>
+      </button>
     </div>
   </div>
 
@@ -115,6 +119,11 @@
     </div>
     <div class="status-right">
       <span id="sample-chip" class="chip" hidden>サンプルの家計データを表示中</span>
+      <button id="check-status" class="check-chip" type="button" aria-expanded="false" aria-controls="check-pop" data-state="ok" hidden>
+        <svg class="i-ok" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+        <svg class="i-fail" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v4.5M12 16h.01"/></svg>
+        <span id="check-status-text">検算 OK</span>
+      </button>
       <div id="stats" class="stats" hidden>
         <span>合計<b id="st-sum"></b></span>
         <span>平均<b id="st-avg"></b></span>
@@ -199,6 +208,55 @@
   </div>
 </div>
 
+<div id="check-pop" class="popover check-pop" role="dialog" aria-labelledby="ck-title" hidden>
+  <div class="ck-head">
+    <h2 id="ck-title">検算ルール</h2>
+    <span id="ck-summary" class="ck-summary"></span>
+  </div>
+  <p id="ck-empty" class="ck-empty">合計が明細と合っているか、金額が 0 以上か、などを登録しておくと、編集するたびに自動で確かめます。満たしていないセルには赤い印が付きます。</p>
+  <ul id="ck-list" class="ck-list" hidden></ul>
+  <form id="ck-form" class="ck-form" novalidate hidden>
+    <p id="ck-form-title" class="ck-form-title"></p>
+    <div class="field">
+      <label class="field-label" for="ck-range">対象のセル</label>
+      <input id="ck-range" class="field-input mono" type="text" spellcheck="false" autocomplete="off" placeholder="E10 / B4:D9">
+    </div>
+    <div class="field">
+      <label class="field-label" for="ck-op">条件</label>
+      <span class="select-wrap field-select">
+        <select id="ck-op" class="fmt-select">
+          <option value="=">＝ 次の式と等しい</option>
+          <option value="<>">≠ 次の式と等しくない</option>
+          <option value=">=">≥ 次の式以上</option>
+          <option value="<=">≤ 次の式以下</option>
+          <option value=">">＞ 次の式より大きい</option>
+          <option value="<">＜ 次の式より小さい</option>
+          <option value="num">数値が入っている（空欄は対象外）</option>
+          <option value="filled">空欄がない</option>
+          <option value="formula">数式のまま（値で上書きされていない）</option>
+        </select>
+      </span>
+    </div>
+    <div id="ck-expr-field" class="field">
+      <label class="field-label" for="ck-expr">式</label>
+      <input id="ck-expr" class="field-input mono" type="text" spellcheck="false" autocomplete="off" maxlength="500" placeholder="SUM(E4:E9)" aria-describedby="ck-expr-hint">
+      <p id="ck-expr-hint" class="field-hint" hidden></p>
+    </div>
+    <div class="field">
+      <label class="field-label" for="ck-note">メモ（任意）</label>
+      <input id="ck-note" class="field-input" type="text" maxlength="80" spellcheck="false" autocomplete="off" placeholder="例: 合計が明細と合う">
+    </div>
+    <p id="ck-error" class="field-hint ck-error" role="alert" hidden></p>
+    <div class="ck-actions">
+      <button id="ck-cancel" class="btn-ghost" type="button">キャンセル</button>
+      <button id="ck-save" class="btn-primary" type="submit">追加</button>
+    </div>
+  </form>
+  <div class="ck-foot">
+    <button id="ck-add" class="btn-ghost" type="button">＋ ルールを追加</button>
+  </div>
+</div>
+
 <div id="help" class="popover help" role="dialog" aria-label="使い方" hidden>
   <h2>操作</h2>
   <dl class="keys">
@@ -217,6 +275,9 @@
   <h2>グラフ</h2>
   <p>範囲を選んでツールバーの「グラフ」を押すと作成されます。1つのセルだけを選んでいるときは、まわりの表全体を使います。1行目・1列目の文字は系列名・項目名になります。</p>
   <p>グラフはドラッグで移動、右下の角で大きさの変更、ダブルクリックで種類・タイトル・範囲を変更できます。選んで <kbd>Delete</kbd> で削除します。セルの値を変えるとグラフもすぐに変わります。</p>
+  <h2>検算</h2>
+  <p>ツールバーの「検算」で、セルが満たすべき条件を登録できます。たとえば「<code>E10</code> が <code>SUM(B10:D10)</code> と等しい」「<code>B4:D9</code> が 0 以上」「<code>E4:E10</code> が数式のまま」のようにします。</p>
+  <p>編集するたびに自動で確かめ、満たしていないセルには右上に赤い印が付きます。結果は下のステータスバーにも出ます。範囲を対象にしたときの式は、先頭のセルに対する式として書きます。ほかのセルでは参照がずれます（<code>$</code> を付けた部分は固定）。</p>
   <h2>数式</h2>
   <p><code>=</code> で始めると数式になります。入力中にセルをクリックまたはドラッグすると、その番地が数式に入ります。</p>
   <p>コピーして貼り付けると参照は自動でずれます。<code>$B$17</code> のように <code>$</code> を付けた部分は固定されます。</p>

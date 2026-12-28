@@ -516,7 +516,7 @@
   }
 
   /* ================= 状態 ================= */
-  // ブック = 複数のシート。各シートは { id, name, cells, colW, charts } を持ち、表示中のシートの選択とスクロール位置も覚えておく
+  // ブック = 複数のシート。各シートは { id, name, cells, colW, charts, checks } を持ち、表示中のシートの選択とスクロール位置も覚えておく
   const state = { title: '', sheets: [], active: 0, sample: false };
   const activeSheet = () => state.sheets[state.active];
   // 既存の処理は state.cells / state.colW で表示中のシートを扱う
@@ -524,8 +524,8 @@
   Object.defineProperty(state, 'colW', { get: () => activeSheet().colW });
   const findSheet = name => { const n = normName(name); return state.sheets.find(s => normName(s.name) === n); };
   const newId = prefix => prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-  const newSheetId = () => newId('s'), newChartId = () => newId('c');
-  const makeSheet = (name, cells = {}, colW = Array(COLS).fill(DEFAULT_W), charts = []) => ({ id: newSheetId(), name, cells, colW, charts });
+  const newSheetId = () => newId('s'), newChartId = () => newId('c'), newCheckId = () => newId('k');
+  const makeSheet = (name, cells = {}, colW = Array(COLS).fill(DEFAULT_W), charts = [], checks = []) => ({ id: newSheetId(), name, cells, colW, charts, checks });
   function uniqueSheetName(base) {
     const taken = name => state.sheets.some(s => normName(s.name) === normName(name));
     if (base && !taken(base)) return base;
@@ -605,6 +605,13 @@
     ledger.sel = { ar: 3, ac: 4, fr: 3, fc: 4 };
     // 表の右（G列の右隣）に、費目ごとの月別支出の縦棒グラフを置く
     ledger.charts = [{ id: newChartId(), type: 'column', range: 'A3:D9', by: 'col', title: '費目ごとの支出（1〜3月）', x: 784, y: 84, w: 440, h: 280 }];
+    // 検算ルール: 縦横の合計の一致、構成比の合計、数式が値で上書きされていないか、金額の範囲
+    ledger.checks = [
+      { id: newCheckId(), range: 'E10', op: '=', expr: 'SUM(B10:D10)', note: '支出合計が縦と横で一致' },
+      { id: newCheckId(), range: 'G10', op: '=', expr: '1', note: '構成比の合計が100%' },
+      { id: newCheckId(), range: 'E4:F10', op: 'formula', expr: '', note: '合計と月平均は数式のまま' },
+      { id: newCheckId(), range: 'B4:D9', op: '>=', expr: '0', note: '支出の金額は0以上' },
+    ];
 
     // 2枚目は 家計簿!E12 のように、1枚目を参照する数式でまとめる
     const sum = {};
@@ -697,6 +704,7 @@
     shown = next;
     renderBorders();
     renderCharts();
+    renderChecks();
   }
 
   // 罫線: 各セルの s.bt / s.bb / s.bl / s.br に線の種類を持つ。隣り合うセルの間の線は、重いほうを表示する
@@ -856,8 +864,8 @@
   }
 
   // changes: [{ k, after, sheet? }]。sheet を省くと表示中のシートが対象
-  // meta.title / meta.sheets（シートの並び・名前・表示中のシートの前後）/ meta.charts（あるシートのグラフ一覧の前後）も
-  // 1つの履歴としてまとめて記録する
+  // meta.title / meta.sheets（シートの並び・名前・表示中のシートの前後）/ meta.charts（あるシートのグラフ一覧の前後）/
+  // meta.checks（[{ sheet, before, after }]: シートごとの検算ルールの前後）も1つの履歴としてまとめて記録する
   function applyChanges(changes, meta) {
     const recs = [];
     for (const { k, after, sheet: target } of changes) {
@@ -873,6 +881,8 @@
     undoStack.push({ recs, meta });
     if (undoStack.length > 200) undoStack.shift();
     redoStack.length = 0;
+    // セルを書き換えて検算ルールが新たに満たされなくなったら知らせる（元に戻す・やり直すでは知らせない）
+    if (recs.length) checkNotice = true;
     afterChange();
     return true;
   }
@@ -928,8 +938,9 @@
     const meta = entry.meta || {};
     if (meta.title) setTitle(dir < 0 ? meta.title.before : meta.title.after);
     if (meta.charts) meta.charts.sheet.charts = clone(dir < 0 ? meta.charts.before : meta.charts.after);
-    // 別のシートのセルやグラフを戻すときは、そのシートを表示して変化が見えるようにする
-    const target = entry.recs.length ? entry.recs[0].sheet : meta.charts && meta.charts.sheet;
+    if (meta.checks) for (const c of meta.checks) c.sheet.checks = clone(dir < 0 ? c.before : c.after);
+    // 別のシートのセル・グラフ・検算ルールを戻すときは、そのシートを表示して変化が見えるようにする
+    const target = entry.recs.length ? entry.recs[0].sheet : meta.charts ? meta.charts.sheet : meta.checks && meta.checks[0].sheet;
     if (meta.sheets) restoreSheets(dir < 0 ? meta.sheets.before : meta.sheets.after);
     else if (target && state.sheets.includes(target)) state.active = state.sheets.indexOf(target);
     if (activeSheet() !== prev) { stashView(prev); restoreView(); }
@@ -938,9 +949,15 @@
     if (meta.charts && !entry.recs.length) {
       // グラフだけの変更なら、戻したグラフを選んで見える位置までスクロールする
       const [from, to] = dir < 0 ? [meta.charts.after, meta.charts.before] : [meta.charts.before, meta.charts.after];
-      const ch = chartById(changedChartId(from, to));
+      const ch = chartById(changedId(from, to));
       if (ch) { ensureChartVisible(ch); selectChart(ch.id); }
       return;
+    }
+    if (meta.checks && !entry.recs.length && !meta.sheets) {
+      // 検算ルールだけの変更なら、戻したルールの対象を選ぶ
+      const c = meta.checks[0], [from, to] = dir < 0 ? [c.after, c.before] : [c.before, c.after];
+      const ck = c.sheet.checks.find(x => x.id === changedId(from, to)), g = ck && parseRangeRef(ck.range);
+      if (g && c.sheet === activeSheet()) { sel = { ar: g.r0, ac: g.c0, fr: g.r1, fc: g.c1 }; renderSelection(); }
     }
     ensureVisible(sel.ar, sel.ac);
   }
@@ -1463,13 +1480,18 @@
     closePopovers();
     pop.hidden = false;
     anchor.setAttribute('aria-expanded', 'true');
-    const r = anchor.getBoundingClientRect();
+    openPop = { pop, anchor };
+    placePopover();
+  }
+  // 開いているポップオーバーをボタンの下に置く。中身の大きさが変わったときも呼び直す
+  function placePopover() {
+    if (!openPop) return;
+    const { pop, anchor } = openPop, r = anchor.getBoundingClientRect();
     const left = clamp(r.left, 16, window.innerWidth - pop.offsetWidth - 16);
     pop.style.left = left + 'px';
     // 画面の下端に近いボタン（シートのタブなど）では上に開く
     const h = pop.offsetHeight, below = r.bottom + 6, above = r.top - 6 - h;
     pop.style.top = (below + h > window.innerHeight - 8 && above > 8 ? above : below) + 'px';
-    openPop = { pop, anchor };
   }
   function closePopovers() {
     if (!openPop) return;
@@ -1591,7 +1613,7 @@
   }
 
   // シートの追加・削除・並べ替え・名前の変更を、元に戻せる1つの操作として行う
-  function changeSheets(mutate, { changes = [], title } = {}) {
+  function changeSheets(mutate, { changes = [], title, checks } = {}) {
     commitAll();
     closePopovers();
     const prev = activeSheet(), before = sheetsSnapshot();
@@ -1600,6 +1622,7 @@
     if (activeSheet() !== prev) { stashView(prev); restoreView(); }
     const meta = { sheets: { before, after } };
     if (title !== undefined && title !== state.title) meta.title = { before: state.title, after: title };
+    if (checks && checks.length) meta.checks = checks;
     applyChanges(changes, meta);
   }
   function addSheet() {
@@ -1612,7 +1635,8 @@
     const src = state.sheets[i];
     changeSheets(() => {
       const charts = src.charts.map(ch => ({ ...clone(ch), id: newChartId() }));
-      const copy = makeSheet(uniqueSheetName(src.name), clone(src.cells), src.colW.slice(), charts);
+      const checks = src.checks.map(ck => ({ ...clone(ck), id: newCheckId() }));
+      const copy = makeSheet(uniqueSheetName(src.name), clone(src.cells), src.colW.slice(), charts, checks);
       copy.sel = { ...sel };
       state.sheets.splice(i + 1, 0, copy);
       state.active = i + 1;
@@ -1636,7 +1660,7 @@
       state.active = j;
     });
   }
-  // 成功したら ''、できなかったら理由を返す。名前を変えたシートを参照している数式も書き換える
+  // 成功したら ''、できなかったら理由を返す。名前を変えたシートを参照している数式と検算ルールの式も書き換える
   function renameSheet(i, raw) {
     const sheet = state.sheets[i], name = String(raw).trim();
     if (name === sheet.name) return '';
@@ -1649,7 +1673,18 @@
         if (v !== cell.v) changes.push({ sheet: s, k, after: { ...cell, v } });
       }
     }
-    changeSheets(() => { sheet.name = name; }, { changes });
+    const checks = [];
+    for (const s of state.sheets) {
+      const after = s.checks.map(ck => {
+        const expr = ck.expr && renameSheetRefs('=' + ck.expr, old, name).slice(1);
+        return expr && expr !== ck.expr ? { ...ck, expr } : ck;
+      });
+      if (after.some((ck, j) => ck !== s.checks[j])) checks.push({ sheet: s, before: clone(s.checks), after: clone(after) });
+    }
+    changeSheets(() => {
+      sheet.name = name;
+      for (const c of checks) c.sheet.checks = clone(c.after);
+    }, { changes, checks });
     return '';
   }
 
@@ -2087,8 +2122,8 @@
     mutate();
     return recordCharts(sheet, before);
   }
-  // from から to への変更で、追加または変更されたグラフ（削除だけなら null）
-  function changedChartId(from, to) {
+  // from から to への変更で、追加または変更されたグラフや検算ルールの id（削除だけなら null）
+  function changedId(from, to) {
     const old = new Map(from.map(c => [c.id, JSON.stringify(c)]));
     const hit = to.find(c => old.get(c.id) !== JSON.stringify(c));
     return hit ? hit.id : null;
@@ -2323,6 +2358,324 @@
     selectChart(id);
   }));
 
+  /* ================= 検算 ================= */
+  // 検算ルールはシートごとに { id, range, op, expr, note } で持ち、描画のたびに range のセルが1つずつ条件を満たすかを確かめる
+  // op が比較（= など）なら、セルの値と式 expr（先頭の = は付けない）の結果を比べる。range が複数のセルなら、
+  // expr は先頭のセルに対する式として読み、ほかのセルでは貼り付けと同じように相対参照をずらす（$ の付いた部分は固定）
+  const COMPARE_OPS = ['=', '<>', '>=', '<=', '>', '<'];
+  const CHECK_OPS = [...COMPARE_OPS, 'num', 'filled', 'formula'];
+  const CHECK_SYM = { '=': '=', '<>': '≠', '>=': '≥', '<=': '≤', '>': '>', '<': '<' };
+  const CHECK_TEXT = { num: 'は数値', filled: 'に空欄がない', formula: 'は数式のまま' };
+  const MAX_CHECKS = 100, MAX_CHECK_NOTE = 80, MAX_CHECK_EXPR = 500;
+  const CHECK_ICONS = { ok: '<path d="M20 6 9 17l-5-5"/>', fail: '<path d="M18 6 6 18M6 6l12 12"/>', error: '<path d="M12 5v9M12 19h.01"/>' };
+  const checkPop = $('#check-pop'), btnCheck = $('#btn-check'), checkChip = $('#check-status'), checkChipText = $('#check-status-text');
+  const checkList = $('#ck-list'), checkEmpty = $('#ck-empty'), checkSummary = $('#ck-summary'), checkAddBtn = $('#ck-add');
+  const ckForm = $('#ck-form'), ckFormTitle = $('#ck-form-title'), ckRange = $('#ck-range'), ckOp = $('#ck-op'), ckExpr = $('#ck-expr');
+  const ckExprField = $('#ck-expr-field'), ckExprHint = $('#ck-expr-hint'), ckNote = $('#ck-note'), ckError = $('#ck-error'), ckSave = $('#ck-save');
+  // checkResults: ルールの id → 判定結果。checkFailing: 前回の描画で満たしていなかったルール
+  let checkResults = new Map(), checkMarked = new Map(), checkFailing = new Set(), checkNotice = false, ckEdit = null, checkListHtml = null;
+
+  function findCheck(id) {
+    for (const sheet of state.sheets) {
+      const ck = sheet.checks.find(c => c.id === id);
+      if (ck) return { sheet, ck };
+    }
+    return null;
+  }
+  const describeCheck = ck => (COMPARE_OPS.includes(ck.op) ? `${ck.range} ${CHECK_SYM[ck.op]} ${ck.expr}` : `${ck.range} ${CHECK_TEXT[ck.op]}`);
+  const checkLabel = ck => ck.note || describeCheck(ck);
+  const hasChecks = () => state.sheets.some(s => s.checks.length > 0);
+
+  /* ---------- 判定 ---------- */
+  // 式を、あるシートの数式として計算する（シート名のない参照はそのシートを指す）
+  function evalIn(sheet, formula) {
+    const outer = evalSheet;
+    evalSheet = sheet;
+    try {
+      let v = evalNode(getAst(formula));
+      if (isRange(v)) v = v.vals.length === 1 ? v.vals[0] : mkErr(E.VAL);
+      if (typeof v === 'number' && !Number.isFinite(v)) v = mkErr(E.NUM);
+      return v;
+    } catch (e) {
+      return e instanceof FErr ? e : mkErr(E.PARSE);
+    } finally {
+      evalSheet = outer;
+    }
+  }
+  // 小数の計算誤差（0.1 + 0.2 など）で合わないことにならないよう、ほぼ同じ数値は等しいとみなす
+  // 数値と文字のように種類の違う値は「等しくない」だけを満たす（数式の比較のように、文字を数値より大きいとはみなさない）
+  function checkCompare(op, a, b) {
+    if (a === null) a = typeof b === 'string' ? '' : 0;
+    if (b === null) b = typeof a === 'string' ? '' : 0;
+    if (typeof a !== typeof b) return op === '<>';
+    if (typeof a === 'number' && Math.abs(a - b) <= 1e-10 * Math.max(1, Math.abs(a), Math.abs(b))) return op === '=' || op === '>=' || op === '<=';
+    return compare(op, a, b);
+  }
+  // { state: 'ok' | 'fail' | 'error', bad: 満たしていないセル [{ k, v, want }], error: 式の結果のエラー }
+  function runCheck(sheet, ck) {
+    const g = parseRangeRef(ck.range), res = { state: 'ok', bad: [], error: null };
+    if (!g) { res.state = 'error'; res.error = mkErr(E.REF); return res; }
+    const cmp = COMPARE_OPS.includes(ck.op), base = '=' + ck.expr;
+    const shifts = cmp && shiftFormula(base, 1, 1) !== base;
+    for (let r = g.r0; r <= g.r1; r++) {
+      for (let c = g.c0; c <= g.c1; c++) {
+        const k = key(r, c), raw = (sheet.cells[k] || {}).v || '';
+        let ok, v = null, want = null;
+        if (ck.op === 'filled') ok = raw !== '';
+        else if (ck.op === 'formula') ok = isFormula(raw);
+        else {
+          v = cellValueIn(sheet, k);
+          if (ck.op === 'num') {
+            if (v === null || v === '') continue; // 空欄は対象外（空欄を許さないときは「空欄がない」を使う）
+            ok = typeof v === 'number';
+          } else {
+            want = evalIn(sheet, shifts ? shiftFormula(base, r - g.r0, c - g.c0) : base);
+            if (isErr(want)) { res.error = res.error || want; ok = false; }
+            else ok = !isErr(v) && checkCompare(ck.op, v, want);
+          }
+        }
+        if (!ok) res.bad.push({ k, v, want });
+      }
+    }
+    res.state = res.error ? 'error' : res.bad.length ? 'fail' : 'ok';
+    return res;
+  }
+  // 満たしていない理由を一言で（1セルだけなら値も出す）
+  function checkDetail(sheet, ck, res) {
+    if (res.state === 'ok') return '';
+    if (res.error) return `式の結果がエラーになりました（${res.error.code}）`;
+    if (res.bad.length > 1) {
+      const list = res.bad.slice(0, 3).map(b => b.k).join('・');
+      return `${list} ${res.bad.length > 3 ? 'など' : 'の'} ${res.bad.length} セルが満たしていません`;
+    }
+    const { k, v, want } = res.bad[0], raw = (sheet.cells[k] || {}).v || '';
+    const shown = x => (x === null || x === '' ? '空欄' : formatValue(x, (sheet.cells[k] || {}).s || {}).text);
+    if (ck.op === 'filled') return `${k} が空欄です`;
+    if (ck.op === 'formula') return raw ? `${k} が数式ではなく値（${shown(cellValueIn(sheet, k))}）になっています` : `${k} が空欄です`;
+    if (ck.op === 'num') return `${k} が数値ではありません（${shown(v)}）`;
+    return `${k} は ${shown(v)}、式の結果は ${shown(want)} です`;
+  }
+
+  /* ---------- 表示 ---------- */
+  // renderCells() の最後に呼ぶ。すべてのシートのルールを確かめ、表示中のシートのセルに印を付ける
+  function renderChecks() {
+    const results = new Map(), failing = new Set();
+    let count = 0;
+    for (const sheet of state.sheets) {
+      for (const ck of sheet.checks) {
+        const res = runCheck(sheet, ck);
+        results.set(ck.id, res);
+        count++;
+        if (res.state !== 'ok') failing.add(ck.id);
+      }
+    }
+    checkResults = results;
+    // 満たしていないセルの右上に赤い印を付け、マウスを置くとルールの名前が出るようにする
+    const marks = new Map();
+    for (const ck of activeSheet().checks) {
+      for (const b of results.get(ck.id).bad) {
+        if (!marks.has(b.k)) marks.set(b.k, []);
+        marks.get(b.k).push(checkLabel(ck));
+      }
+    }
+    for (const k of checkMarked.keys()) {
+      if (marks.has(k)) continue;
+      const p = parseKey(k), td = tdEls[p.r][p.c];
+      td.classList.remove('ck-bad');
+      td.removeAttribute('title');
+    }
+    for (const [k, labels] of marks) {
+      const p = parseKey(k), td = tdEls[p.r][p.c];
+      td.classList.add('ck-bad');
+      td.title = `検算: ${labels.join(' / ')}`;
+    }
+    checkMarked = marks;
+
+    checkChip.hidden = count === 0;
+    checkChip.dataset.state = failing.size ? 'fail' : 'ok';
+    checkChipText.textContent = failing.size ? `検算 NG ${failing.size}件` : '検算 OK';
+    checkChip.title = failing.size
+      ? `検算ルール ${count} 件のうち ${failing.size} 件を満たしていません（クリックで一覧）`
+      : `検算ルール ${count} 件をすべて満たしています（クリックで一覧）`;
+    btnCheck.classList.toggle('alert', failing.size > 0);
+    if (!checkPop.hidden) renderCheckList();
+
+    // 編集で新たに満たさなくなったルールがあれば知らせる
+    if (checkNotice) {
+      const broken = [...failing].filter(id => !checkFailing.has(id));
+      if (broken.length) {
+        const msg = broken.length === 1 ? `検算「${checkLabel(findCheck(broken[0]).ck)}」を満たさなくなりました` : `検算ルール ${broken.length} 件を満たさなくなりました`;
+        toast(msg, { label: '確認', run: () => openCheckPop(checkChip) });
+      }
+    }
+    checkNotice = false;
+    checkFailing = failing;
+  }
+
+  function renderCheckList() {
+    const sheets = state.sheets.filter(s => s.checks.length), count = sheets.reduce((n, s) => n + s.checks.length, 0);
+    const failing = sheets.reduce((n, s) => n + s.checks.filter(ck => (checkResults.get(ck.id) || {}).state !== 'ok').length, 0);
+    checkEmpty.hidden = count > 0;
+    checkSummary.textContent = !count ? '' : failing ? `${count} 件中 ${failing} 件が NG` : `${count} 件すべて OK`;
+    checkSummary.dataset.state = failing ? 'fail' : 'ok';
+    let html = '';
+    for (const sheet of sheets) {
+      if (state.sheets.length > 1) html += `<li class="ck-sheet">${esc(sheet.name)}</li>`;
+      for (const ck of sheet.checks) {
+        const res = checkResults.get(ck.id) || { state: 'ok', bad: [] }, detail = checkDetail(sheet, ck, res), label = esc(checkLabel(ck));
+        html += `<li class="ck-item" data-state="${res.state}">`
+          + `<button type="button" class="ck-main" data-ck="${ck.id}" title="対象のセルを選ぶ">`
+          + `<span class="ck-icon"><svg viewBox="0 0 24 24" aria-hidden="true">${CHECK_ICONS[res.state]}</svg></span>`
+          + `<span class="ck-text"><span class="sr-only">${res.state === 'ok' ? '満たしている' : '満たしていない'}: </span>`
+          + `<span class="ck-label${ck.note ? '' : ' mono'}">${label}</span>`
+          + (ck.note ? `<span class="ck-rule">${esc(describeCheck(ck))}</span>` : '')
+          + (detail ? `<span class="ck-detail">${esc(detail)}</span>` : '')
+          + '</span></button>'
+          + `<button type="button" class="ck-btn" data-ck-edit="${ck.id}" aria-label="「${label}」を編集" title="編集">${ICON_EDIT}</button>`
+          + `<button type="button" class="ck-btn" data-ck-del="${ck.id}" aria-label="「${label}」を削除" title="削除">${ICON_TRASH}</button>`
+          + '</li>';
+      }
+    }
+    // 中身が変わったときだけ作り直す（フォーカスを失わないように）
+    if (html !== checkListHtml) { checkList.innerHTML = html; checkListHtml = html; }
+    checkList.hidden = !count;
+  }
+
+  /* ---------- 一覧と編集 ---------- */
+  function openCheckPop(anchor) {
+    ckEdit = null;
+    ckForm.hidden = true;
+    renderCheckList();
+    openPopover(checkPop, anchor);
+    // ルールがまだなければ、すぐに追加の入力欄を出す
+    if (!hasChecks()) showCheckForm(null);
+    else syncCheckForm();
+  }
+  const toggleCheckPop = anchor => (openPop && openPop.pop === checkPop ? closePopovers() : openCheckPop(anchor));
+  btnCheck.addEventListener('click', () => { commitAll(); toggleCheckPop(btnCheck); });
+  checkChip.addEventListener('click', () => { commitAll(); toggleCheckPop(checkChip); });
+
+  // edit: { sheet, ck } なら編集、null なら表示中のシートに追加（対象は今の選択範囲）
+  function showCheckForm(edit) {
+    const sheet = edit ? edit.sheet : activeSheet(), ck = edit && edit.ck;
+    ckEdit = { sheet, id: ck ? ck.id : null };
+    ckFormTitle.textContent = ck ? 'ルールを編集' : `「${sheet.name}」シートにルールを追加`;
+    ckRange.value = ck ? ck.range : rangeText(range());
+    ckOp.value = ck ? ck.op : '=';
+    ckExpr.value = ck ? ck.expr : '';
+    ckNote.value = ck ? ck.note : '';
+    ckSave.textContent = ck ? '保存' : '追加';
+    setCheckError('');
+    ckForm.hidden = false;
+    syncCheckForm();
+    placePopover();
+    ckForm.scrollIntoView({ block: 'nearest' });
+    if (!coarse) (COMPARE_OPS.includes(ckOp.value) ? ckExpr : ckOp).focus();
+  }
+  function hideCheckForm() {
+    ckEdit = null;
+    ckForm.hidden = true;
+    syncCheckForm();
+    placePopover();
+  }
+  // 条件の種類に合わせて式の欄を出し入れし、範囲が対象なら参照のずれ方を説明する
+  function syncCheckForm() {
+    const cmp = COMPARE_OPS.includes(ckOp.value), g = parseRangeRef(ckRange.value);
+    ckExprField.hidden = !cmp;
+    ckExprHint.hidden = !(cmp && g && (g.r0 !== g.r1 || g.c0 !== g.c1));
+    if (!ckExprHint.hidden) ckExprHint.textContent = `先頭のセル ${key(g.r0, g.c0)} に対する式として書きます。ほかのセルでは、貼り付けたときと同じように参照がずれます（$ を付けた部分は固定）`;
+    checkAddBtn.hidden = !ckForm.hidden;
+  }
+  function setCheckError(msg, input) {
+    ckError.textContent = msg;
+    ckError.hidden = !msg;
+    [ckRange, ckExpr].forEach(el => el.removeAttribute('aria-invalid'));
+    if (input) { input.setAttribute('aria-invalid', 'true'); input.focus(); input.select(); }
+  }
+  // シートの検算ルールの前後を1つの履歴として記録する
+  function changeChecks(sheet, mutate) {
+    const before = clone(sheet.checks);
+    mutate();
+    if (JSON.stringify(before) === JSON.stringify(sheet.checks)) return false;
+    return applyChanges([], { checks: [{ sheet, before, after: clone(sheet.checks) }] });
+  }
+  ckForm.addEventListener('submit', e => {
+    e.preventDefault();
+    const edit = ckEdit;
+    if (!edit || !state.sheets.includes(edit.sheet)) { hideCheckForm(); return; }
+    const g = parseRangeRef(ckRange.value);
+    if (!g) { setCheckError('対象のセルは E10 や B4:D9 のように、Z100 までの番地で入力してください', ckRange); return; }
+    const op = ckOp.value;
+    let expr = '';
+    if (COMPARE_OPS.includes(op)) {
+      const body = ckExpr.value.trim().replace(/^[=＝]\s*/, '');
+      if (!body) { setCheckError('比べる式を入力してください（例: SUM(E4:E9)、0、$B$17）', ckExpr); return; }
+      expr = normalizeFormula('=' + body).slice(1).slice(0, MAX_CHECK_EXPR);
+      if (getAst('=' + expr).k === 'err') { setCheckError('式を読み取れませんでした。セルの数式と同じ書き方で入力してください', ckExpr); return; }
+    }
+    const data = { range: rangeText(g), op, expr, note: ckNote.value.trim().slice(0, MAX_CHECK_NOTE) };
+    const sheet = edit.sheet;
+    let id = edit.id;
+    if (id) {
+      const ck = sheet.checks.find(c => c.id === id);
+      if (ck) changeChecks(sheet, () => { Object.assign(ck, data); });
+    } else {
+      if (sheet.checks.length >= MAX_CHECKS) { setCheckError(`1つのシートに登録できるルールは ${MAX_CHECKS} 件までです`); return; }
+      id = newCheckId();
+      changeChecks(sheet, () => { sheet.checks.push({ id, ...data }); });
+    }
+    hideCheckForm();
+    renderCheckList();
+    const btn = checkList.querySelector(`[data-ck="${id}"]`);
+    if (btn) { btn.focus({ preventScroll: true }); btn.scrollIntoView({ block: 'nearest' }); }
+  });
+  ckOp.addEventListener('change', () => { syncCheckForm(); placePopover(); });
+  ckRange.addEventListener('input', syncCheckForm);
+  $('#ck-cancel').addEventListener('click', () => {
+    if (hasChecks()) { hideCheckForm(); checkAddBtn.focus(); }
+    else { closePopovers(); focusGrid(); }
+  });
+  checkAddBtn.addEventListener('click', () => showCheckForm(null));
+
+  function deleteCheck(id) {
+    const f = findCheck(id);
+    if (!f) return;
+    if (ckEdit && ckEdit.id === id) hideCheckForm();
+    changeChecks(f.sheet, () => { f.sheet.checks.splice(f.sheet.checks.indexOf(f.ck), 1); });
+    toast(`検算ルール「${checkLabel(f.ck)}」を削除しました`, { label: '元に戻す', run: undo });
+    (checkList.querySelector('.ck-main') || checkAddBtn).focus();
+  }
+  // ルールの対象を選んで見えるようにする（満たしていないセルが1つだけならそのセル）。一覧は開いたままにする
+  function goToCheck(id) {
+    const f = findCheck(id);
+    if (!f) return;
+    const i = state.sheets.indexOf(f.sheet);
+    if (i !== state.active) {
+      const anchor = openPop ? openPop.anchor : btnCheck;
+      switchSheet(i);
+      renderCheckList();
+      openPopover(checkPop, anchor);
+      syncCheckForm();
+      const btn = checkList.querySelector(`[data-ck="${id}"]`);
+      if (btn) btn.focus({ preventScroll: true });
+    }
+    const res = checkResults.get(id), g = parseRangeRef(f.ck.range);
+    if (!g) return;
+    let t = g;
+    if (res && res.bad.length === 1) { const p = parseKey(res.bad[0].k); t = { r0: p.r, r1: p.r, c0: p.c, c1: p.c }; }
+    sel = { ar: t.r0, ac: t.c0, fr: t.r1, fc: t.c1 };
+    ensureVisible(t.r1, t.c1);
+    ensureVisible(t.r0, t.c0);
+    renderSelection();
+  }
+  checkList.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.ckEdit) { const f = findCheck(b.dataset.ckEdit); if (f) showCheckForm(f); }
+    else if (b.dataset.ckDel) deleteCheck(b.dataset.ckDel);
+    else if (b.dataset.ck) goToCheck(b.dataset.ck);
+  });
+
   /* ================= ブック・CSV ================= */
   $('#btn-new').addEventListener('click', () => {
     // デスクトップ版ではファイルを閉じて新しく始める（保存していなければ尋ねる）
@@ -2462,7 +2815,7 @@
     title: state.title,
     active: state.active,
     sample: state.sample,
-    sheets: state.sheets.map(s => ({ id: s.id, name: s.name, cells: s.cells, colW: s.colW, charts: s.charts })),
+    sheets: state.sheets.map(s => ({ id: s.id, name: s.name, cells: s.cells, colW: s.colW, charts: s.charts, checks: s.checks })),
   });
   function save() {
     clearTimeout(saveTimer);
@@ -2509,13 +2862,28 @@
     }
     return out;
   }
+  // 検算ルールの id はブック全体で重ならないようにする（ルールの一覧はブック全体で1つ）
+  function readChecks(src, seen) {
+    const out = [];
+    if (!Array.isArray(src)) return out;
+    for (const c of src.slice(0, MAX_CHECKS)) {
+      const g = c && typeof c === 'object' && CHECK_OPS.includes(c.op) && parseRangeRef(c.range);
+      if (!g) continue;
+      const expr = COMPARE_OPS.includes(c.op) && typeof c.expr === 'string' ? c.expr.trim().slice(0, MAX_CHECK_EXPR) : '';
+      if (COMPARE_OPS.includes(c.op) && !expr) continue;
+      const id = typeof c.id === 'string' && /^[\w-]{1,40}$/.test(c.id) && !seen.has(c.id) ? c.id : newCheckId();
+      seen.add(id);
+      out.push({ id, range: rangeText(g), op: c.op, expr, note: typeof c.note === 'string' ? c.note.trim().slice(0, MAX_CHECK_NOTE) : '' });
+    }
+    return out;
+  }
   // bookData() の形のデータを読み、壊れた部分は直す。ブックとして読めなければ null
   function readBook(d) {
     if (!d || typeof d !== 'object' || !Array.isArray(d.sheets)) return null;
-    const sheets = [];
+    const sheets = [], checkIds = new Set();
     for (const s of d.sheets) {
       if (!s || typeof s !== 'object') continue;
-      const sheet = makeSheet('', readCells(s.cells), readColW(s.colW), readCharts(s.charts));
+      const sheet = makeSheet('', readCells(s.cells), readColW(s.colW), readCharts(s.charts), readChecks(s.checks, checkIds));
       if (typeof s.id === 'string' && /^[\w-]{1,40}$/.test(s.id) && !sheets.some(x => x.id === s.id)) sheet.id = s.id;
       const name = typeof s.name === 'string' ? s.name.trim().slice(0, MAX_SHEET_NAME) : '';
       const ok = name && !/['!\[\]*?/\\:]/.test(name) && !sheets.some(x => normName(x.name) === normName(name));
@@ -2670,6 +3038,7 @@
           else redo();
           break;
         case 'insertChart': insertChart(); break;
+        case 'checks': commitAll(); toggleCheckPop(btnCheck); break;
         case 'help': togglePopover(helpPop, $('#btn-help')); break;
       }
     } catch (e) {

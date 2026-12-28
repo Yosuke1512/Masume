@@ -109,6 +109,7 @@ function buildMenu() {
         { role: 'paste', label: '貼り付け', registerAccelerator: false },
         { type: 'separator' },
         { id: 'insertChart', label: 'グラフを作成', click: () => send('insertChart') },
+        { id: 'checks', label: '検算ルール', click: () => send('checks') },
       ],
     },
     {
